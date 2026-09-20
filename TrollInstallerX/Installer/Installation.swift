@@ -649,7 +649,7 @@ func doIndirectInstall(_ device: Device) async -> Bool {
         }
         
         if success {
-            Logger.log("如果软件闪退，请手动关机重启手机再来打开")
+            Logger.log("如果打开的软件闪退，请手动关机重启手机再来打开\"\(firstCandidate.displayName)\"app")
         }
         return true
     }
