@@ -320,14 +320,23 @@ struct ActivationView: View {
                 }
             }
         } else {
-            // 普通版本：直接验证 10002
+            // 普通版本：先验证 10002（主力卡密，占比最高）
             verifyWithApp("10002", encodedKami: encodedKami, markcode: markcode) { success, msg in
                 if success {
                     self.finishVerification(encodedKami: encodedKami)
                 } else {
-                    self.isLoading = false
-                    self.errorMessage = msg ?? "验证失败"
-                    UINotificationFeedbackGenerator().notificationOccurred(.error)
+                    // 10002 失败，再试 10003
+                    // 10003 卡密现已放开到全系统可用，不再局限于 15.8.7-15.9.9 设备
+                    self.verifyWithApp("10003", encodedKami: encodedKami, markcode: markcode) { success2, msg2 in
+                        if success2 {
+                            self.finishVerification(encodedKami: encodedKami)
+                        } else {
+                            // 两种卡密都验证失败，优先展示 10002 的报错（主力类型）
+                            self.isLoading = false
+                            self.errorMessage = msg ?? msg2 ?? "验证失败"
+                            UINotificationFeedbackGenerator().notificationOccurred(.error)
+                        }
+                    }
                 }
             }
         }
