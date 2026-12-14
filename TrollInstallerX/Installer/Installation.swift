@@ -594,6 +594,7 @@ func doIndirectInstall(_ device: Device) async -> Bool {
     
     if !(getKernel(device)) {
         Logger.log("获取内核失败", type: .error)
+        return false
     }
     
     Logger.log("正在查找内核漏洞")
@@ -628,11 +629,33 @@ func doIndirectInstall(_ device: Device) async -> Bool {
         }
     }
     
+    let helperPriority = [
+        "com.apple.tips",
+        "com.apple.measure",
+        "com.apple.compass",
+        "com.apple.calculator",
+        "com.apple.iBooks",
+        "com.apple.podcasts",
+        "com.apple.Translate",
+        "com.apple.tv",
+        "com.apple.Passbook",
+        "com.apple.freeform",
+        "com.apple.stocks",
+        "com.apple.MobileStore"
+    ]
+    candidates.sort {
+        let lhs = helperPriority.firstIndex(of: $0.bundleIdentifier) ?? Int.max
+        let rhs = helperPriority.firstIndex(of: $1.bundleIdentifier) ?? Int.max
+        return lhs < rhs
+    }
     persistenceHelperCandidates = candidates
     
     if let firstCandidate = candidates.first {
         Logger.log("正在自动注入持久性助手到 \(firstCandidate.displayName)")
-        let pathToInstall = firstCandidate.bundlePath!
+        guard let pathToInstall = firstCandidate.bundlePath, !pathToInstall.isEmpty else {
+            Logger.log("Persistence helper path is invalid", type: .error)
+            return false
+        }
         var success = false
         if !install_persistence_helper_via_vnode(pathToInstall) {
             Logger.log("安装持久性助手失败", type: .error)
@@ -644,12 +667,18 @@ func doIndirectInstall(_ device: Device) async -> Bool {
             }
         } else {
             Logger.log("成功安装持久性助手！", type: .success)
-            Logger.log("返回桌面打开\"\(firstCandidate.displayName)\"这个软件。（找不到这个软件，桌面上搜一下。）", type: .warning)
+            Logger.log("桌面刷新完成后，请打开\"\(firstCandidate.displayName)\"，再在持久性助手中点击安装。找不到软件时，请在桌面搜索。", type: .warning)
             success = true
+            Logger.log("正在刷新桌面缓存，请等待5秒后再打开持久性助手", type: .warning)
+            DispatchQueue.global().async {
+                sleep(5)
+                restartBackboard()
+            }
         }
         
+        if !success { return false }
         if success {
-            Logger.log("如果打开的软件闪退，请手动关机重启手机再来打开\"\(firstCandidate.displayName)\"app")
+            Logger.log("如果刷新后仍然无法打开，再关闭安装器并重新打开\"\(firstCandidate.displayName)\"。", type: .warning)
         }
         return true
     }
