@@ -580,7 +580,7 @@ func doDirectInstall(_ device: Device) async -> Bool {
     return true
 }
 
-func doIndirectInstall(_ device: Device) async -> Bool {
+func doIndirectInstall(_ device: Device, onHelperInstalled: ((String) -> Void)? = nil) async -> Bool {
     let exploit = selectExploit(device)
     
     Logger.log("正运行在 \(device.modelIdentifier) 设备上的 iOS 版本为 \(device.version.readableString)")
@@ -650,6 +650,9 @@ func doIndirectInstall(_ device: Device) async -> Bool {
         
         if success {
             Logger.log("如果打开的软件闪退，请手动关机重启手机再来打开\"\(firstCandidate.displayName)\"app")
+            await MainActor.run {
+                onHelperInstalled?(firstCandidate.displayName)
+            }
         }
         return true
     }

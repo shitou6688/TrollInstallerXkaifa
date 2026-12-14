@@ -1,0 +1,30 @@
+name: Test Respring Button
+
+on:
+  push:
+    branches:
+      - test/indirect-respring-button
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Install signing tool
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+        run: brew install ldid
+      - name: Build IPA
+        run: bash ./build.sh
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: TrollInstallerX-respring-button
+          path: TrollInstallerX.ipa
+          if-no-files-found: error
+          retention-days: 14

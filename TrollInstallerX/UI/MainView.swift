@@ -398,6 +398,8 @@ struct MainView: View {
     @State private var isShowingCredits = false
     @State private var installedSuccessfully = false
     @State private var installationFinished = false
+    @State private var indirectHelperName: String? = nil
+    @State private var isRespringing = false
     @ObservedObject var helperView = HelperAlert.shared
 
     var body: some View {
@@ -460,10 +462,16 @@ struct MainView: View {
                                 .transition(.scale)
                                 .shadow(radius: 10)
                             if isInstalling {
-                                LogView(installationFinished: $installationFinished)
-                                    .padding()
-                                    .frame(maxWidth: geometry.size.width / 1.2)
-                                    .frame(maxHeight: geometry.size.height / 1.6)
+                                VStack(spacing: 12) {
+                                    LogView(installationFinished: $installationFinished)
+                                        .frame(maxHeight: .infinity)
+                                    if installationFinished, let name = indirectHelperName {
+                                        respringButton(for: name)
+                                    }
+                                }
+                                .padding()
+                                .frame(maxWidth: geometry.size.width / 1.2)
+                                .frame(maxHeight: geometry.size.height / 1.6)
                             } else {
                                 Button(action: {
                                     if !isShowingCredits && !isShowingSettings && !isShowingMDCAlert && !isShowingOTAAlert {
@@ -539,7 +547,9 @@ struct MainView: View {
                         if device.supportsDirectInstall {
                             installedSuccessfully = await doDirectInstall(device)
                         } else {
-                            installedSuccessfully = await doIndirectInstall(device)
+                            installedSuccessfully = await doIndirectInstall(device) { name in
+                                indirectHelperName = name
+                            }
                         }
                         installationFinished = true
                     }
@@ -564,6 +574,41 @@ struct MainView: View {
                 if !new { withAnimation { isShowingMDCAlert = !checkForMDCUnsandbox() && MacDirtyCow.supports(device) } }
             }
         }
+    }
+}
+
+private extension MainView {
+    func respringButton(for helperName: String) -> some View {
+        VStack(spacing: 8) {
+            Text("注销后，打开“\(helperName)”继续安装")
+                .font(.system(size: 13, weight: .regular, design: .rounded))
+                .foregroundColor(.white.opacity(0.65))
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+            Button(action: {
+                guard !isRespringing else { return }
+                isRespringing = true
+                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                DispatchQueue.global().async {
+                    restartBackboard()
+                    DispatchQueue.main.async {
+                        isRespringing = false
+                    }
+                }
+            }) {
+                Text(isRespringing ? "正在注销…" : "注销桌面")
+                    .font(.system(size: 17, weight: .semibold, design: .rounded))
+                    .foregroundColor(.white)
+                    .frame(maxWidth: .infinity, minHeight: 48)
+                    .background(
+                        LinearGradient(colors: [Color(red: 0.23, green: 0.51, blue: 0.96), Color(red: 0.31, green: 0.40, blue: 0.90)], startPoint: .leading, endPoint: .trailing)
+                    )
+                    .cornerRadius(14)
+            }
+            .disabled(isRespringing)
+            .opacity(isRespringing ? 0.65 : 1)
+        }
+        .padding(.horizontal, 6)
     }
 }
 
