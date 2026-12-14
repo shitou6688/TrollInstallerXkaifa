@@ -17,6 +17,8 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
       - name: Install signing tool
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
         run: brew install ldid
       - name: Build test IPA
         env:
