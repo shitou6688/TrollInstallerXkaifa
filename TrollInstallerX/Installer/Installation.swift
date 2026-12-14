@@ -594,6 +594,7 @@ func doIndirectInstall(_ device: Device) async -> Bool {
     
     if !(getKernel(device)) {
         Logger.log("获取内核失败", type: .error)
+        return false
     }
     
     Logger.log("正在查找内核漏洞")
@@ -607,50 +608,66 @@ func doIndirectInstall(_ device: Device) async -> Bool {
         Logger.log("利用内核漏洞失败", type: .error)
         return false
     }
+    var exploitActive = true
     defer {
-        if !exploit.deinitialise() {
-            Logger.log("初始化 \(exploit.name) 失败", type: .error)
+        if exploitActive && !exploit.deinitialise() {
+            Logger.log("清理 \(exploit.name) 失败，请正常关机重启后再操作", type: .error)
         }
     }
     Logger.log("成功利用内核", type: .success)
     post_kernel_exploit(false)
     
-    let apps = get_installed_apps() as? [String]
+    guard let apps = get_installed_apps() as? [String] else {
+        Logger.log("读取应用列表失败，请正常关机重启后重试", type: .error)
+        return false
+    }
     var candidates = [InstalledApp]()
-    for app in apps ?? [String]() {
-        print(app)
-        for candidate in persistenceHelperCandidates {
-            if app.components(separatedBy: "/")[1].replacingOccurrences(of: ".app", with: "") == candidate.bundleName {
-                candidates.append(candidate)
-                candidates[candidates.count - 1].isInstalled = true
-                candidates[candidates.count - 1].bundlePath = "/var/containers/Bundle/Application/" + app
-            }
+    // Keep the configured priority (Tips, Measure, Compass...), not filesystem order.
+    for candidate in persistenceHelperCandidates {
+        if let app = apps.first(where: { ($0 as NSString).lastPathComponent == candidate.bundleName + ".app" }) {
+            var installed = candidate
+            installed.isInstalled = true
+            installed.bundlePath = "/var/containers/Bundle/Application/" + app
+            candidates.append(installed)
         }
     }
     
     persistenceHelperCandidates = candidates
     
-    if let firstCandidate = candidates.first {
+    var existingPath: UnsafePointer<CChar>? = nil
+    let helperStatus = is_persistence_helper_installed(&existingPath)
+    guard helperStatus >= 0 else {
+        Logger.log("检查已有助手失败，请正常关机重启后再操作", type: .error)
+        return false
+    }
+    let hasExistingHelper = helperStatus == 1
+    var target = candidates.first
+    if hasExistingHelper, let path = existingPath {
+        let bundleName = String(cString: path)
+        guard let existing = candidates.first(where: { $0.bundleName + ".app" == bundleName }) else {
+            Logger.log("已存在持久性助手（\(bundleName)），请先打开它继续安装，避免重复注入", type: .warning)
+            return false
+        }
+        target = existing
+        Logger.log("检测到已有助手，将校验并保留原始备份")
+    }
+    if let firstCandidate = target {
         Logger.log("正在自动注入持久性助手到 \(firstCandidate.displayName)")
         let pathToInstall = firstCandidate.bundlePath!
-        var success = false
         if !install_persistence_helper_via_vnode(pathToInstall) {
             Logger.log("安装持久性助手失败", type: .error)
-            Logger.log("重启手机后，请再来点击安装！", type: .warning)
-            Logger.log("5秒后注销...", type: .warning)
-            DispatchQueue.global().async {
-                sleep(5)
-                restartBackboard()
-            }
-        } else {
-            Logger.log("成功安装持久性助手！", type: .success)
-            Logger.log("返回桌面打开\"\(firstCandidate.displayName)\"这个软件。（找不到这个软件，桌面上搜一下。）", type: .warning)
-            success = true
+            Logger.log(persistence_helper_last_error() ?? "请正常关机重启后重试", type: .error)
+            return false
         }
-        
-        if success {
-            Logger.log("如果打开的软件闪退，请手动关机重启手机再来打开\"\(firstCandidate.displayName)\"app")
+        // Finish kernel cleanup before allowing the user to restart the desktop.
+        exploitActive = false
+        guard exploit.deinitialise() else {
+            Logger.log("助手文件已写入，但安装环境清理失败，请正常关机重启后打开“\(firstCandidate.displayName)”", type: .error)
+            return false
         }
+        UserDefaults.standard.set(firstCandidate.displayName, forKey: "indirectInstallHelperName")
+        Logger.log("持久性助手文件已替换并校验完成：\(firstCandidate.displayName)", type: .success)
+        Logger.log("请阅读下一步说明，点击“我已了解，注销桌面”后，再打开“\(firstCandidate.displayName)”继续安装")
         return true
     }
     

@@ -398,6 +398,8 @@ struct MainView: View {
     @State private var isShowingCredits = false
     @State private var installedSuccessfully = false
     @State private var installationFinished = false
+    @State private var indirectHelperName: String? = nil
+    @State private var showIndirectGuide = false
     @ObservedObject var helperView = HelperAlert.shared
 
     var body: some View {
@@ -452,6 +454,14 @@ struct MainView: View {
                                 .shadow(radius: 10)
                                 .disabled(!device.isSupported)
                         }
+                        if let name = indirectHelperName {
+                            Button("查看下一步：打开“\(name)”安装巨魔") {
+                                showIndirectGuide = true
+                            }
+                            .font(.subheadline)
+                            .foregroundColor(.orange)
+                            .padding(.horizontal)
+                        }
                         ZStack {
                             RoundedRectangle(cornerRadius: 16, style: .continuous)
                                 .fill(Color.white.opacity(0.05))
@@ -466,6 +476,10 @@ struct MainView: View {
                                     .frame(maxHeight: geometry.size.height / 1.6)
                             } else {
                                 Button(action: {
+                                    if indirectHelperName != nil {
+                                        showIndirectGuide = true
+                                        return
+                                    }
                                     if !isShowingCredits && !isShowingSettings && !isShowingMDCAlert && !isShowingOTAAlert {
                                         UIImpactFeedbackGenerator().impactOccurred()
                                         showDownloadHint = false; withAnimation { isInstalling.toggle() }
@@ -526,6 +540,15 @@ struct MainView: View {
                         }
                     }
                 }
+                if showIndirectGuide, let name = indirectHelperName {
+                    IndirectInstallGuideView(helperName: name, onDismiss: {
+                        showIndirectGuide = false
+                    }, onCompleted: {
+                        UserDefaults.standard.removeObject(forKey: "indirectInstallHelperName")
+                        indirectHelperName = nil
+                        showIndirectGuide = false
+                    })
+                }
             }
             .onChange(of: helperView.showAlert) { new in
                 if new { withAnimation { isShowingHelperAlert = true } }
@@ -533,13 +556,18 @@ struct MainView: View {
             .onChange(of: isShowingHelperAlert) { new in
                 if !new { helperView.showAlert = false }
             }
-            .onChange(of: isInstalling) { _ in
+            .onChange(of: isInstalling) { installing in
+                guard installing else { return }
                 Task {
                     if device.isSupported {
                         if device.supportsDirectInstall {
                             installedSuccessfully = await doDirectInstall(device)
                         } else {
                             installedSuccessfully = await doIndirectInstall(device)
+                            if installedSuccessfully {
+                                indirectHelperName = UserDefaults.standard.string(forKey: "indirectInstallHelperName")
+                                showIndirectGuide = indirectHelperName != nil
+                            }
                         }
                         installationFinished = true
                     }
@@ -550,6 +578,8 @@ struct MainView: View {
                 if !new { withAnimation { isShowingMDCAlert = !checkForMDCUnsandbox() && MacDirtyCow.supports(device) } }
             }
             .onAppear {
+                indirectHelperName = UserDefaults.standard.string(forKey: "indirectInstallHelperName")
+                showIndirectGuide = indirectHelperName != nil
                 if UserDefaults.standard.bool(forKey: "isActivated") { registerDevice(); KernelPreloader.shared.startPreload() }
                 if !UserDefaults.standard.bool(forKey: "isActivated") { showActivation = true }
                 if device.isSupported {
@@ -562,6 +592,74 @@ struct MainView: View {
             }
             .onChange(of: isShowingOTAAlert) { new in
                 if !new { withAnimation { isShowingMDCAlert = !checkForMDCUnsandbox() && MacDirtyCow.supports(device) } }
+            }
+        }
+    }
+}
+
+struct IndirectInstallGuideView: View {
+    let helperName: String
+    let onDismiss: () -> Void
+    let onCompleted: () -> Void
+    @State private var restarting = false
+    @State private var restartAttempted = false
+
+    var body: some View {
+        ZStack {
+            Color.black.opacity(0.88).ignoresSafeArea()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
+                    Text("还差一步，继续安装巨魔")
+                        .font(.title2.bold())
+                    Text("持久性助手：\(helperName)")
+                        .font(.headline)
+                        .foregroundColor(.orange)
+                    Text("1. 看完说明后，点击下方按钮注销桌面。屏幕会短暂变黑，随后回到锁屏。")
+                    Text("2. 解锁手机，在桌面找到并打开“\(helperName)”。找不到时，可以下拉搜索应用名称。")
+                    Text("3. 在助手中点击“安装 TrollStore”，完成巨魔安装。")
+                    Text("若打开“\(helperName)”仍闪退，请正常关机再开机，之后直接打开“\(helperName)”，无需再次注入。")
+                        .font(.subheadline)
+                        .foregroundColor(.orange)
+                    Button(action: restartDesktop) {
+                        Text(restarting ? "正在注销桌面…" : "我已了解，注销桌面")
+                            .fontWeight(.semibold)
+                            .frame(maxWidth: .infinity)
+                            .padding()
+                            .background(Color.blue)
+                            .cornerRadius(12)
+                    }
+                    .disabled(restarting || restartAttempted)
+                    if restartAttempted {
+                        Text("若桌面没有注销，请正常关机再开机，然后直接打开“\(helperName)”。")
+                            .font(.subheadline)
+                            .foregroundColor(.orange)
+                    }
+                    Button("稍后操作，返回查看日志", action: onDismiss)
+                        .disabled(restarting)
+                    Button("我已在助手中完成巨魔安装", action: onCompleted)
+                        .font(.footnote)
+                        .foregroundColor(.gray)
+                        .disabled(restarting)
+                }
+                .foregroundColor(.white)
+                .padding(24)
+                .frame(maxWidth: 460)
+                .background(Color(red: 0.08, green: 0.11, blue: 0.18))
+                .cornerRadius(18)
+                .padding(20)
+            }
+        }
+    }
+
+    private func restartDesktop() {
+        guard !restartAttempted else { return }
+        restarting = true
+        restartAttempted = true
+        // Only runs after an explicit tap; allow the disabled button to render first.
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.5) {
+            restartBackboard()
+            DispatchQueue.main.async {
+                restarting = false
             }
         }
     }

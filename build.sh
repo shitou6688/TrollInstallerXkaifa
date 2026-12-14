@@ -13,4 +13,6 @@ zip -qry TrollInstallerX.ipa Payload
 popd
 cp DerivedData/TrollInstallerX/Build/Products/Release-iphoneos/TrollInstallerX.ipa .
 rm -rf Payload
-open -R TrollInstallerX.ipa
+if [[ "${CI:-}" != "true" ]] && command -v open >/dev/null 2>&1; then
+    open -R TrollInstallerX.ipa
+fi

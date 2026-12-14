@@ -1,0 +1,28 @@
+name: Test Indirect Install
+
+on:
+  push:
+    branches:
+      - test/indirect-install
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Install signing tool
+        run: brew install ldid
+      - name: Build test IPA
+        run: bash ./build.sh
+      - name: Upload test IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: TrollInstallerX-indirect-test
+          path: TrollInstallerX.ipa
+          if-no-files-found: error
+          retention-days: 14

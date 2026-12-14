@@ -96,6 +96,13 @@ func extractTrollStoreIndirect() -> Bool {
         }
     } else {
         let copyPath = docs.appendingPathComponent("Bundled.tar")
+        // Do not reuse an archive left by an older IPA or an interrupted extraction.
+        do {
+            if fm.fileExists(atPath: copyPath.path) { try fm.removeItem(at: copyPath) }
+        } catch {
+            Logger.log("清理旧安装资源失败：\(error.localizedDescription)", type: .error)
+            return false
+        }
         if !fm.fileExists(atPath: copyPath.path) {
             if let bundledTar = bundled {
                 do {
@@ -107,7 +114,7 @@ func extractTrollStoreIndirect() -> Bool {
                 }
             } else if let decryptedData = decryptTarToData() {
                 do {
-                    try decryptedData.write(to: copyPath)
+                    try decryptedData.write(to: copyPath, options: .atomic)
                 } catch {
                     Logger.log("Failed to write decrypted tar", type: .error)
                     return false
@@ -139,8 +146,25 @@ func extractTrollStoreIndirect() -> Bool {
         return false
     }
     
-    // Final check
-    return fm.fileExists(atPath: rootHelperCopy.path) && fm.fileExists(atPath: persistenceHelperCopy.path)
+    // Reject missing/truncated/non-executable resources before touching a system app.
+    for executable in [rootHelperCopy, persistenceHelperCopy] {
+        do {
+            let handle = try FileHandle(forReadingFrom: executable)
+            let magic = Array(handle.readData(ofLength: 4))
+            handle.closeFile()
+            let machOMagics: [[UInt8]] = [[0xcf, 0xfa, 0xed, 0xfe], [0xce, 0xfa, 0xed, 0xfe],
+                                        [0xca, 0xfe, 0xba, 0xbe], [0xca, 0xfe, 0xba, 0xbf]]
+            guard machOMagics.contains(magic) else {
+                Logger.log("助手资源格式异常：\(executable.lastPathComponent)", type: .error)
+                return false
+            }
+            try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: executable.path)
+        } catch {
+            Logger.log("准备助手资源失败：\(error.localizedDescription)", type: .error)
+            return false
+        }
+    }
+    return true
 }
 
 func cleanupIndirectInstall() {
