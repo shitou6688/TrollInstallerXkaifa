@@ -615,6 +615,25 @@ func doIndirectInstall(_ device: Device) async -> Bool {
     }
     Logger.log("成功利用内核", type: .success)
     post_kernel_exploit(false)
+
+    var installedHelperPath: UnsafePointer<CChar>? = nil
+    let helperAlreadyInstalled = withUnsafeMutablePointer(to: &installedHelperPath) { pointer in
+        is_persistence_helper_installed(pointer)
+    }
+    if helperAlreadyInstalled {
+        let installedBundleName = installedHelperPath.map {
+            String(cString: $0).replacingOccurrences(of: ".app", with: "")
+        }
+        let installedCandidate = persistenceHelperCandidates.first {
+            $0.bundleName == installedBundleName
+        }
+        if let installedCandidate {
+            Logger.log("已检测到持久性助手，请返回桌面打开\"\(installedCandidate.displayName)\"，再点击安装。", type: .warning)
+        } else {
+            Logger.log("已检测到持久性助手，请返回桌面打开已注入的应用，再点击安装。", type: .warning)
+        }
+        return true
+    }
     
     let apps = get_installed_apps() as? [String]
     var candidates = [InstalledApp]()
