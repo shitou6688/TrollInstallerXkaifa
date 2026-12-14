@@ -386,6 +386,13 @@ func registerDevice() {
     URLSession.shared.dataTask(with: url) { _, _, _ in }.resume()
 }
 
+// Enabled only for the dedicated test build; normal builds retain automatic routing.
+#if TIX_FORCE_INDIRECT_TEST
+private let forceIndirectInstallForTesting = true
+#else
+private let forceIndirectInstallForTesting = false
+#endif
+
 struct MainView: View {
     @State private var isInstalling = false
     @State private var showDownloadHint = false
@@ -401,6 +408,10 @@ struct MainView: View {
     @State private var indirectHelperName: String? = nil
     @State private var showIndirectGuide = false
     @ObservedObject var helperView = HelperAlert.shared
+
+    private var usesDirectInstall: Bool {
+        device.supportsDirectInstall && !forceIndirectInstallForTesting
+    }
 
     var body: some View {
         GeometryReader { geometry in
@@ -423,6 +434,14 @@ struct MainView: View {
                             Text("版本号：1.0")
                                 .font(.system(size: 14, weight: .regular, design: .rounded))
                                 .foregroundColor(.white.opacity(0.45))
+                            if forceIndirectInstallForTesting {
+                                Text("强制间接安装测试版")
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .foregroundColor(.orange)
+                                Text("真实注入系统应用，完成后需打开助手")
+                                    .font(.caption)
+                                    .foregroundColor(.white.opacity(0.7))
+                            }
                         }
                         .padding(.vertical)
                         .onReceive(NotificationCenter.default.publisher(for: NSNotification.Name("ShowDownloadHint"))) { _ in
@@ -485,7 +504,7 @@ struct MainView: View {
                                         showDownloadHint = false; withAnimation { isInstalling.toggle() }
                                     }
                                 }, label: {
-                                    Text(device.isSupported ? "安装 TrollStore" : "不支持")
+                                    Text(device.isSupported ? (forceIndirectInstallForTesting ? "强制间接安装（测试）" : "安装 TrollStore") : "不支持")
                                         .font(.system(size: 20, weight: .semibold, design: .rounded))
                                         .foregroundColor(device.isSupported ? .white : .secondary)
                                         .padding()
@@ -529,7 +548,7 @@ struct MainView: View {
                 }
                 if helperView.showAlert {
                     PopupView(isShowingAlert: $isShowingHelperAlert, shouldAllowDismiss: false, content: {
-                        PersistenceHelperView(isShowingHelperAlert: $isShowingHelperAlert, allowNoPersistenceHelper: device.supportsDirectInstall)
+                        PersistenceHelperView(isShowingHelperAlert: $isShowingHelperAlert, allowNoPersistenceHelper: usesDirectInstall)
                     })
                 }
                 if showActivation {
@@ -560,9 +579,12 @@ struct MainView: View {
                 guard installing else { return }
                 Task {
                     if device.isSupported {
-                        if device.supportsDirectInstall {
+                        if usesDirectInstall {
                             installedSuccessfully = await doDirectInstall(device)
                         } else {
+                            if forceIndirectInstallForTesting {
+                                Logger.log("【强制间接测试】本次走真实助手注入流程，完成后需打开目标应用", type: .warning)
+                            }
                             installedSuccessfully = await doIndirectInstall(device)
                             if installedSuccessfully {
                                 indirectHelperName = UserDefaults.standard.string(forKey: "indirectInstallHelperName")

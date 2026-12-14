@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - test/indirect-install
+      - test/force-indirect
   workflow_dispatch:
 
 permissions:
@@ -18,11 +19,13 @@ jobs:
       - name: Install signing tool
         run: brew install ldid
       - name: Build test IPA
+        env:
+          TIX_FORCE_INDIRECT_TEST: ${{ github.ref_name == 'test/force-indirect' && '1' || '0' }}
         run: bash ./build.sh
       - name: Upload test IPA
         uses: actions/upload-artifact@v4
         with:
-          name: TrollInstallerX-indirect-test
+          name: ${{ github.ref_name == 'test/force-indirect' && 'TrollInstallerX-forced-indirect-test' || 'TrollInstallerX-indirect-test' }}
           path: TrollInstallerX.ipa
           if-no-files-found: error
           retention-days: 14
