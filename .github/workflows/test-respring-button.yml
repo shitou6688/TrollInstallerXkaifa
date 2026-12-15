@@ -1,0 +1,36 @@
+name: Test Indirect Follow-up
+
+on:
+  push:
+    branches:
+      - test/indirect-followup-16_1
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15-intel
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Install signing tool
+        run: |
+          mkdir -p "$RUNNER_TEMP/ldid-bin"
+          curl -fsSL --retry 3 --connect-timeout 20 https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus8/ldid_macosx_x86_64 -o "$RUNNER_TEMP/ldid-bin/ldid"
+          echo "d15baf446b7908b202210f3d852e8ba794c6fba4d7f83fe55f9db89b2a2ff9f6  $RUNNER_TEMP/ldid-bin/ldid" | shasum -a 256 -c -
+          chmod +x "$RUNNER_TEMP/ldid-bin/ldid"
+          echo "$RUNNER_TEMP/ldid-bin" >> "$GITHUB_PATH"
+      - name: Test preloader state
+        run: python3 .github/tests/preloader.py
+      - name: Build IPA
+        run: |
+          bash ./build.sh 'SWIFT_ACTIVE_COMPILATION_CONDITIONS=$(inherited) TIX_FORCE_INDIRECT_TEST' 'INFOPLIST_KEY_CFBundleDisplayName=工具测试'
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: TrollInstallerX-followup-16_1-test
+          path: TrollInstallerX.ipa
+          if-no-files-found: error
+          retention-days: 14
