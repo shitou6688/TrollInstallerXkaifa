@@ -402,6 +402,22 @@ struct MainView: View {
     @State private var isRespringing = false
     @ObservedObject var helperView = HelperAlert.shared
 
+    private var usesDirectInstall: Bool {
+#if TIX_FORCE_INDIRECT_TEST
+        return false
+#else
+        return device.supportsDirectInstall
+#endif
+    }
+
+    private var versionLabel: String {
+#if TIX_FORCE_INDIRECT_TEST
+        return "版本号：1.0（间接测试）"
+#else
+        return "版本号：1.0"
+#endif
+    }
+
     var body: some View {
         GeometryReader { geometry in
             ZStack {
@@ -420,7 +436,7 @@ struct MainView: View {
                                 .font(.system(size: 28, weight: .bold, design: .rounded))
                                 .foregroundColor(.white)
                                 .padding(.top, 4)
-                            Text("版本号：1.0")
+                            Text(versionLabel)
                                 .font(.system(size: 14, weight: .regular, design: .rounded))
                                 .foregroundColor(.white.opacity(0.45))
                         }
@@ -523,7 +539,7 @@ struct MainView: View {
                 }
                 if helperView.showAlert {
                     PopupView(isShowingAlert: $isShowingHelperAlert, shouldAllowDismiss: false, content: {
-                        PersistenceHelperView(isShowingHelperAlert: $isShowingHelperAlert, allowNoPersistenceHelper: device.supportsDirectInstall)
+                        PersistenceHelperView(isShowingHelperAlert: $isShowingHelperAlert, allowNoPersistenceHelper: usesDirectInstall)
                     })
                 }
                 if showActivation {
@@ -544,9 +560,12 @@ struct MainView: View {
             .onChange(of: isInstalling) { _ in
                 Task {
                     if device.isSupported {
-                        if device.supportsDirectInstall {
+                        if usesDirectInstall {
                             installedSuccessfully = await doDirectInstall(device)
                         } else {
+#if TIX_FORCE_INDIRECT_TEST
+                            Logger.log("测试模式：使用间接安装")
+#endif
                             installedSuccessfully = await doIndirectInstall(device) { name in
                                 indirectHelperName = name
                             }
