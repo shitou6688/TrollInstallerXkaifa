@@ -400,7 +400,6 @@ struct MainView: View {
     @State private var installationFinished = false
     @State private var indirectHelperName: String? = nil
     @State private var isRespringing = false
-    @State private var showRespringHelp = false
     @ObservedObject var helperView = HelperAlert.shared
 
     private var usesDirectInstall: Bool {
@@ -479,7 +478,7 @@ struct MainView: View {
                                 .transition(.scale)
                                 .shadow(radius: 10)
                             if isInstalling {
-                                VStack(spacing: 12) {
+                                VStack(spacing: 8) {
                                     LogView(installationFinished: $installationFinished)
                                         .frame(maxHeight: .infinity)
                                     if installationFinished, let name = indirectHelperName {
@@ -599,14 +598,14 @@ struct MainView: View {
 
 private extension MainView {
     func respringButton(for helperName: String) -> some View {
-        VStack(spacing: 10) {
+        VStack(spacing: 12) {
             VStack(spacing: 6) {
-                (Text("刷新后打开「")
+                (Text("点刷新桌面后打开「")
                     + Text(helperName)
                         .fontWeight(.semibold)
                         .foregroundColor(Color(red: 80.0 / 255, green: 231.0 / 255, blue: 246.0 / 255))
-                    + Text("」"))
-                    .font(.system(size: 16, weight: .regular, design: .rounded))
+                    + Text("」app应用"))
+                    .font(.system(size: 15, weight: .regular, design: .rounded))
                     .foregroundColor(.white)
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
@@ -634,40 +633,30 @@ private extension MainView {
                     .background(
                         LinearGradient(colors: [Color(red: 0.23, green: 0.51, blue: 0.96), Color(red: 0.31, green: 0.40, blue: 0.90)], startPoint: .leading, endPoint: .trailing)
                     )
-                    .cornerRadius(14)
+                    .cornerRadius(10)
             }
             .disabled(isRespringing)
             .opacity(isRespringing ? 0.65 : 1)
-            Text("找不到？桌面下拉搜索。")
-                .font(.system(size: 12, weight: .regular, design: .rounded))
-                .foregroundColor(.white.opacity(0.55))
-                .multilineTextAlignment(.center)
-            Button(action: {
-                withAnimation(.easeInOut(duration: 0.2)) {
-                    showRespringHelp.toggle()
-                }
-            }) {
-                HStack(spacing: 4) {
-                    Text("打不开怎么办？")
-                    Image(systemName: showRespringHelp ? "chevron.down" : "chevron.right")
-                        .font(.system(size: 10, weight: .semibold))
-                }
-                .font(.system(size: 12, weight: .regular, design: .rounded))
-                .foregroundColor(.white.opacity(0.5))
-                .frame(minHeight: 32)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(PlainButtonStyle())
-            .accessibilityLabel("打不开怎么办？")
-            .accessibilityValue(showRespringHelp ? "已展开" : "已折叠")
-            if showRespringHelp {
-                Text("若应用闪退，关机重启后再打开即可。")
-                    .font(.system(size: 12, weight: .regular, design: .rounded))
-                    .foregroundColor(.white.opacity(0.55))
-                    .multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
         }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .frame(maxWidth: .infinity)
+        .background(
+            ZStack {
+                RoundedRectangle(cornerRadius: 12)
+                    .fill(Color.white.opacity(0.05))
+                RoundedRectangle(cornerRadius: 12)
+                    .fill(LinearGradient(
+                        colors: [Color.white.opacity(0.04), Color.clear],
+                        startPoint: .top, endPoint: .center
+                    ))
+            }
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 12)
+                .stroke(Color.white.opacity(0.10), lineWidth: 1)
+        )
+        // Match the outer inset used by each glass log card in LogView.
         .padding(.horizontal, 6)
     }
 }
