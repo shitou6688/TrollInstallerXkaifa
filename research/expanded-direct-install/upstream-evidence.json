@@ -1,0 +1,131 @@
+{
+  "review_date": "2026-12-15",
+  "baseline": "59d570fde6213de2d64b32e26c51149d4aa18440",
+  "upstream": {
+    "repository": "opa334/Dopamine",
+    "tag": "3.0.13",
+    "commit": "5b1d2c1c3bf54dd8e3641d29c60cd3a0c13cde88"
+  },
+  "scope": "Static source review only; no new exploit executed; not proof of installation support.",
+  "reviewed_files": [
+    {
+      "path": "Application/Dopamine/Exploits/momentarius/Info.plist",
+      "sha256": "a52b4dcc5667498d8ce16c599b91503cbf9d61ea310e981492c85fab7bc4a20c",
+      "bytes": 884,
+      "url": "https://github.com/opa334/Dopamine/blob/5b1d2c1c3bf54dd8e3641d29c60cd3a0c13cde88/Application/Dopamine/Exploits/momentarius/Info.plist",
+      "exploit_type": "PPL",
+      "flavors": {
+        "default": {
+          "DPFlavorPriority": 999,
+          "DPSupportedDevices": [
+            "A12",
+            "A13"
+          ],
+          "DPSupportInclude": [
+            {
+              "Builds": [
+                "23B5044l",
+                "23B5059e",
+                "23B5064e"
+              ]
+            }
+          ],
+          "DPSupportedRanges": [
+            {
+              "End": "26.0.1",
+              "Start": "15.0"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "path": "Application/Dopamine/Exploits/momentarius/momentarius.c",
+      "sha256": "af7d3803873a7ecf5f85c1692657db8bd6cc84295fc3efad971b8ab4dec49720",
+      "bytes": 3989,
+      "url": "https://github.com/opa334/Dopamine/blob/5b1d2c1c3bf54dd8e3641d29c60cd3a0c13cde88/Application/Dopamine/Exploits/momentarius/momentarius.c"
+    },
+    {
+      "path": "Application/Dopamine/Exploits/momentarius/utils.c",
+      "sha256": "c595f9cc450b3350e1564622ead45d710dc9bad4c04a8cf3a45d332c43a25047",
+      "bytes": 7413,
+      "url": "https://github.com/opa334/Dopamine/blob/5b1d2c1c3bf54dd8e3641d29c60cd3a0c13cde88/Application/Dopamine/Exploits/momentarius/utils.c"
+    },
+    {
+      "path": "Application/Dopamine/Exploits/Titan/exploit/info.c",
+      "sha256": "d2aa0ca2092655d83bbd28dc8342f37a399a6c0dd32c268c52a806590972286d",
+      "bytes": 52,
+      "url": "https://github.com/opa334/Dopamine/blob/5b1d2c1c3bf54dd8e3641d29c60cd3a0c13cde88/Application/Dopamine/Exploits/Titan/exploit/info.c"
+    },
+    {
+      "path": "Application/Dopamine/Exploits/Titan/exploit/info.h",
+      "sha256": "b4078e82d4e8bec3f059c388c7ca5d6d9ee69e825050614743bf9d1fe1580928",
+      "bytes": 402,
+      "url": "https://github.com/opa334/Dopamine/blob/5b1d2c1c3bf54dd8e3641d29c60cd3a0c13cde88/Application/Dopamine/Exploits/Titan/exploit/info.h"
+    },
+    {
+      "path": "Application/Dopamine/Exploits/Titan/exploit/kernel_patchfinder.c",
+      "sha256": "b5846196982bba611fe42f0e9e2e60385f21b572010b15ae0e2dac0e7098ef49",
+      "bytes": 17016,
+      "url": "https://github.com/opa334/Dopamine/blob/5b1d2c1c3bf54dd8e3641d29c60cd3a0c13cde88/Application/Dopamine/Exploits/Titan/exploit/kernel_patchfinder.c"
+    },
+    {
+      "path": "Application/Dopamine/Exploits/Titan/exploit/titan.m",
+      "sha256": "8b912d5612e511431a70d8dc423821d2d1026ad1f2657b584e0dc4fbf47d00b2",
+      "bytes": 26158,
+      "url": "https://github.com/opa334/Dopamine/blob/5b1d2c1c3bf54dd8e3641d29c60cd3a0c13cde88/Application/Dopamine/Exploits/Titan/exploit/titan.m"
+    },
+    {
+      "path": "Application/Dopamine/Exploits/Titan/Info.plist",
+      "sha256": "9f339aac9249e8f7955c29ef18bd90e6112cbdd4216cc979fa11d4c82563b206",
+      "bytes": 1190,
+      "url": "https://github.com/opa334/Dopamine/blob/5b1d2c1c3bf54dd8e3641d29c60cd3a0c13cde88/Application/Dopamine/Exploits/Titan/Info.plist",
+      "exploit_type": "PPL",
+      "flavors": {
+        "default": {
+          "DPFlavorPriority": 999,
+          "DPSupportedDevices": [
+            "A14",
+            "A15",
+            "A16",
+            "A17"
+          ],
+          "DPSupportedRanges": [
+            {
+              "End": "17.3.1",
+              "Start": "16.1"
+            }
+          ],
+          "DPSupportInclude": [
+            {
+              "Builds": [
+                "21E5184i",
+                "21E5184k",
+                "21E5195e",
+                "21E5200d"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "path": "Application/Dopamine/Exploits/Titan/Titan.m",
+      "sha256": "8fec0e55503408bba35903829869103d0ac50b632dd7b278cb9ce76f86ff725a",
+      "bytes": 556,
+      "url": "https://github.com/opa334/Dopamine/blob/5b1d2c1c3bf54dd8e3641d29c60cd3a0c13cde88/Application/Dopamine/Exploits/Titan/Titan.m"
+    },
+    {
+      "path": "Application/Dopamine/Jailbreak/DOExploit.m",
+      "sha256": "4b0792e291dd9d21073221ef8fe2cd31497bf57262ab8f86248958e78ea3939d",
+      "bytes": 7843,
+      "url": "https://github.com/opa334/Dopamine/blob/5b1d2c1c3bf54dd8e3641d29c60cd3a0c13cde88/Application/Dopamine/Jailbreak/DOExploit.m"
+    },
+    {
+      "path": "LICENSE.md",
+      "sha256": "00ab7cfe23b677778ac0e90cdbe825e29be6b13a71925c119113149f672b32e1",
+      "bytes": 1083,
+      "url": "https://github.com/opa334/Dopamine/blob/5b1d2c1c3bf54dd8e3641d29c60cd3a0c13cde88/LICENSE.md"
+    }
+  ]
+}

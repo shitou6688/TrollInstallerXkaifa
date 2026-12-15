@@ -1,0 +1,21 @@
+{
+  "kind": "source_inventory_only_not_runtime_validation",
+  "upstream": {
+    "repository": "opa334/Dopamine",
+    "tag": "3.0.13",
+    "commit": "5b1d2c1c3bf54dd8e3641d29c60cd3a0c13cde88"
+  },
+  "current_integration": {
+    "direct_calls_dmafail": true,
+    "swift_callback_returns_bool": true,
+    "has_physical_write_callback": true,
+    "has_cache_mode_mapping": false,
+    "has_minimum_safe_read_size": false,
+    "iosurface_header_signature": "void *IOSurface_map(uint64_t phys, uint64_t size);",
+    "iosurface_implementation_signature": "int IOSurface_map(uint64_t pa, uint64_t size, void **uaddr)",
+    "m2_local_flag_used_outside_assignment": false,
+    "contains_forced_indirect_test_flag": false
+  },
+  "new_backends_integrated": false,
+  "target_device_tests_completed": false
+}
