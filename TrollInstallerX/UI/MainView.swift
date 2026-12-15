@@ -401,7 +401,18 @@ struct MainView: View {
     @State private var indirectHelperName: String? = nil
     @State private var isRespringing = false
     @State private var showRefreshConfirmation = false
+    @AppStorage("pendingIndirectHelperName") private var pendingHelperName = ""
+    @State private var showReinjectConfirmation = false
     @ObservedObject var helperView = HelperAlert.shared
+
+    private var hasPendingIndirectInstallation: Bool {
+        !device.supportsDirectInstall && !pendingHelperName.isEmpty
+    }
+
+    private var versionLabel: String {
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "未知"
+        return "版本号：\(version)"
+    }
 
     var body: some View {
         GeometryReader { geometry in
@@ -421,7 +432,7 @@ struct MainView: View {
                                 .font(.system(size: 28, weight: .bold, design: .rounded))
                                 .foregroundColor(.white)
                                 .padding(.top, 4)
-                            Text("版本号：1.0")
+                            Text(versionLabel)
                                 .font(.system(size: 14, weight: .regular, design: .rounded))
                                 .foregroundColor(.white.opacity(0.45))
                         }
@@ -447,7 +458,7 @@ struct MainView: View {
                             .frame(maxWidth: geometry.size.width / 1.2)
                             .transition(.opacity.combined(with: .move(edge: .top)))
                         }
-                        if !isInstalling {
+                        if !isInstalling && !hasPendingIndirectInstallation {
                             MenuView(isShowingSettings: $isShowingSettings, isShowingCredits: $isShowingCredits, isShowingMDCAlert: $isShowingMDCAlert, isShowingOTAAlert: $isShowingOTAAlert, device: device)
                                 .frame(maxWidth: geometry.size.width / 1.2, maxHeight: geometry.size.height / 4)
                                 .transition(.scale)
@@ -459,7 +470,7 @@ struct MainView: View {
                             RoundedRectangle(cornerRadius: 16, style: .continuous)
                                 .fill(Color.white.opacity(0.05))
                                 .frame(maxWidth: geometry.size.width / 1.2)
-                                .frame(maxHeight: isInstalling ? geometry.size.height / 1.6 : 60)
+                                .frame(maxHeight: isInstalling ? geometry.size.height / 1.6 : (hasPendingIndirectInstallation ? 270 : 60))
                                 .transition(.scale)
                                 .shadow(radius: 10)
                             if isInstalling {
@@ -473,6 +484,10 @@ struct MainView: View {
                                 .padding()
                                 .frame(maxWidth: geometry.size.width / 1.2)
                                 .frame(maxHeight: geometry.size.height / 1.6)
+                            } else if hasPendingIndirectInstallation {
+                                pendingInstallationReminder
+                                    .padding()
+                                    .frame(maxWidth: geometry.size.width / 1.2)
                             } else {
                                 Button(action: {
                                     if !isShowingCredits && !isShowingSettings && !isShowingMDCAlert && !isShowingOTAAlert {
@@ -539,6 +554,23 @@ struct MainView: View {
                     RefreshDesktopConfirmation(helperName: name, onConfirm: confirmDesktopRefresh)
                 }
             }
+            .alert(isPresented: $showReinjectConfirmation) {
+                Alert(
+                    title: Text("重新注入？"),
+                    message: Text("上次已注入「\(pendingHelperName)」。请先尝试打开该应用继续安装；确认需要重新注入时再继续。"),
+                    primaryButton: .destructive(Text("重新注入")) {
+                        pendingHelperName = ""
+                        indirectHelperName = nil
+                        installationFinished = false
+                        installedSuccessfully = false
+                        Logger.shared.logItems.removeAll()
+                        Logger.shared.logString = ""
+                        showDownloadHint = false
+                        isInstalling = true
+                    },
+                    secondaryButton: .cancel(Text("取消"))
+                )
+            }
             .onChange(of: helperView.showAlert) { new in
                 if new { withAnimation { isShowingHelperAlert = true } }
             }
@@ -552,6 +584,8 @@ struct MainView: View {
                             installedSuccessfully = await doDirectInstall(device)
                         } else {
                             installedSuccessfully = await doIndirectInstall(device) { name in
+                                pendingHelperName = name
+                                UserDefaults.standard.synchronize()
                                 indirectHelperName = name
                             }
                         }
@@ -564,7 +598,7 @@ struct MainView: View {
                 if !new { withAnimation { isShowingMDCAlert = !checkForMDCUnsandbox() && MacDirtyCow.supports(device) } }
             }
             .onAppear {
-                if UserDefaults.standard.bool(forKey: "isActivated") { registerDevice(); KernelPreloader.shared.startPreload() }
+                if UserDefaults.standard.bool(forKey: "isActivated") { registerDevice(); if !hasPendingIndirectInstallation { KernelPreloader.shared.startPreload() } }
                 if !UserDefaults.standard.bool(forKey: "isActivated") { showActivation = true }
                 if device.isSupported {
                     withAnimation {
@@ -582,6 +616,31 @@ struct MainView: View {
 }
 
 private extension MainView {
+    var pendingInstallationReminder: some View {
+        VStack(spacing: 14) {
+            Text("上次已注入，请打开")
+                .font(.system(size: 16, weight: .medium, design: .rounded))
+                .foregroundColor(.white.opacity(0.9))
+            Text(pendingHelperName)
+                .font(.system(size: 26, weight: .bold, design: .rounded))
+                .foregroundColor(Color(red: 80.0 / 255, green: 231.0 / 255, blue: 246.0 / 255))
+                .multilineTextAlignment(.center)
+            Text("再点「安装巨魔商店」")
+                .font(.system(size: 15, design: .rounded))
+                .foregroundColor(.white.opacity(0.9))
+            Button("已完成安装，清除提醒") { pendingHelperName = "" }
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundColor(.white)
+                .frame(maxWidth: .infinity, minHeight: 48)
+                .background(LinearGradient(colors: [Color(red: 0.23, green: 0.51, blue: 0.96), Color(red: 0.31, green: 0.40, blue: 0.90)], startPoint: .leading, endPoint: .trailing))
+                .cornerRadius(10)
+            Button("重新注入") { showReinjectConfirmation = true }
+                .font(.system(size: 14))
+                .foregroundColor(.white.opacity(0.6))
+        }
+        .padding(14)
+    }
+
     func respringButton(for helperName: String) -> some View {
         VStack(spacing: 12) {
             VStack(spacing: 6) {

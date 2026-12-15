@@ -76,31 +76,38 @@ class KernelPreloader {
             let success = grab_kernelcache(kernelPreloadPath)
             
             lock.lock()
-            if success && fileManager.fileExists(atPath: kernelPreloadPath) {
-                // 成功：原子移动到正式路径
-                isPreloading = false
-                preloadComplete = true
-                preloadSuccess = true
+            // Cancellation is logical: an in-flight native download may still finish.
+            // Never let that stale worker publish a file over the foreground download.
+            guard !preloadComplete else {
                 lock.unlock()
-                
-                try? fileManager.removeItem(atPath: kernelPath)
-                do {
-                    try fileManager.moveItem(atPath: kernelPreloadPath, toPath: kernelPath)
-                    if let attrs = try? fileManager.attributesOfItem(atPath: kernelPath),
-                       let size = attrs[.size] as? UInt64 {
-                        let sizeMB = String(format: "%.1f", Double(size) / 1048576.0)
-                        NSLog("[KernelPreloader] 预加载完成 (%@ MB)", sizeMB)
-                    }
-                } catch {
-                    NSLog("[KernelPreloader] 移动预加载文件失败: %@", error.localizedDescription)
-                    try? fileManager.removeItem(atPath: kernelPreloadPath)
-                    lock.lock()
-                    preloadSuccess = false
-                    lock.unlock()
-                }
+                try? fileManager.removeItem(atPath: kernelPreloadPath)
                 return
             }
-            
+            if success && fileManager.fileExists(atPath: kernelPreloadPath) {
+                // Publish the file before exposing completion, under the same lock.
+                var published = false
+                do {
+                    let attrs = try fileManager.attributesOfItem(atPath: kernelPreloadPath)
+                    guard let size = attrs[.size] as? UInt64, size > 0 else {
+                        throw CocoaError(.fileReadCorruptFile)
+                    }
+                    if fileManager.fileExists(atPath: kernelPath) {
+                        try fileManager.removeItem(atPath: kernelPath)
+                    }
+                    try fileManager.moveItem(atPath: kernelPreloadPath, toPath: kernelPath)
+                    published = true
+                    NSLog("[KernelPreloader] 预加载完成 (%.1f MB)", Double(size) / 1048576.0)
+                } catch {
+                    NSLog("[KernelPreloader] 保存预加载文件失败: %@", error.localizedDescription)
+                    try? fileManager.removeItem(atPath: kernelPreloadPath)
+                }
+                preloadSuccess = published
+                preloadComplete = true
+                isPreloading = false
+                lock.unlock()
+                return
+            }
+
             // 失败：清理并决定是否重试
             try? fileManager.removeItem(atPath: kernelPreloadPath)
             retryCount += 1
@@ -158,8 +165,7 @@ class KernelPreloader {
         preloadSuccess = false
         retryCount = maxRetries // 阻止重试
         lock.unlock()
-        // 清理预加载临时文件
-        try? fileManager.removeItem(atPath: kernelPreloadPath)
+        // The worker owns its temporary file and removes it after the native call returns.
     }
 }
 
@@ -594,6 +600,7 @@ func doIndirectInstall(_ device: Device, onHelperInstalled: ((String) -> Void)? 
     
     if !(getKernel(device)) {
         Logger.log("获取内核失败", type: .error)
+        return false
     }
     
     Logger.log("正在查找内核漏洞")
@@ -651,7 +658,7 @@ func doIndirectInstall(_ device: Device, onHelperInstalled: ((String) -> Void)? 
                 onHelperInstalled?(firstCandidate.displayName)
             }
         }
-        return true
+        return success
     }
     
     Logger.log("未找到可用的应用来安装持久性助手", type: .error)
