@@ -617,15 +617,14 @@ func doIndirectInstall(_ device: Device, onHelperInstalled: ((String) -> Void)? 
     
     let apps = get_installed_apps() as? [String]
     var candidates = [InstalledApp]()
-    for app in apps ?? [String]() {
-        print(app)
-        for candidate in persistenceHelperCandidates {
-            if app.components(separatedBy: "/")[1].replacingOccurrences(of: ".app", with: "") == candidate.bundleName {
-                candidates.append(candidate)
-                candidates[candidates.count - 1].isInstalled = true
-                candidates[candidates.count - 1].bundlePath = "/var/containers/Bundle/Application/" + app
-            }
-        }
+    for app in apps ?? [String]() { print(app) }
+    // Use the same candidate priority as direct installation, regardless of directory order.
+    for candidate in persistenceHelperCandidates {
+        guard let app = apps?.first(where: { ($0 as NSString).lastPathComponent == candidate.bundleName + ".app" }) else { continue }
+        var installedCandidate = candidate
+        installedCandidate.isInstalled = true
+        installedCandidate.bundlePath = "/var/containers/Bundle/Application/" + app
+        candidates.append(installedCandidate)
     }
     
     persistenceHelperCandidates = candidates

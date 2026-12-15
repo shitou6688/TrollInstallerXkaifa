@@ -35,9 +35,9 @@ struct InstalledApp: Hashable {
 
 var persistenceHelperCandidates = [
     InstalledApp(displayName: "提示", bundleName: "Tips", bundleIdentifier: "com.apple.tips"),
+    InstalledApp(displayName: "图书", bundleName: "Books", bundleIdentifier: "com.apple.iBooks"),
     InstalledApp(displayName: "测距仪", bundleName: "Measure", bundleIdentifier: "com.apple.measure"),
     InstalledApp(displayName: "指南针", bundleName: "Compass", bundleIdentifier: "com.apple.compass"),
-    InstalledApp(displayName: "图书", bundleName: "Books", bundleIdentifier: "com.apple.iBooks"),
     InstalledApp(displayName: "iTunes Store", bundleName: "MobileStore", bundleIdentifier: "com.apple.MobileStore"),
     InstalledApp(displayName: "翻译", bundleName: "SequoiaTranslator", bundleIdentifier: "com.apple.Translate"),
     InstalledApp(displayName: "播客", bundleName: "Podcasts", bundleIdentifier: "com.apple.podcasts"),
