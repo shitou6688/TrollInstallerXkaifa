@@ -400,6 +400,7 @@ struct MainView: View {
     @State private var installationFinished = false
     @State private var indirectHelperName: String? = nil
     @State private var isRespringing = false
+    @State private var showRespringHelp = false
     @ObservedObject var helperView = HelperAlert.shared
 
     private var usesDirectInstall: Bool {
@@ -598,12 +599,23 @@ struct MainView: View {
 
 private extension MainView {
     func respringButton(for helperName: String) -> some View {
-        VStack(spacing: 8) {
-            Text("注销后，打开“\(helperName)”继续安装")
-                .font(.system(size: 13, weight: .regular, design: .rounded))
-                .foregroundColor(.white.opacity(0.65))
-                .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
+        VStack(spacing: 10) {
+            VStack(spacing: 6) {
+                (Text("刷新后打开「")
+                    + Text(helperName)
+                        .fontWeight(.semibold)
+                        .foregroundColor(Color(red: 80.0 / 255, green: 231.0 / 255, blue: 246.0 / 255))
+                    + Text("」"))
+                    .font(.system(size: 16, weight: .regular, design: .rounded))
+                    .foregroundColor(.white)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text("再点「安装巨魔商店」")
+                    .font(.system(size: 15, weight: .regular, design: .rounded))
+                    .foregroundColor(.white.opacity(0.9))
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             Button(action: {
                 guard !isRespringing else { return }
                 isRespringing = true
@@ -615,7 +627,7 @@ private extension MainView {
                     }
                 }
             }) {
-                Text(isRespringing ? "正在注销…" : "注销桌面")
+                Text(isRespringing ? "正在刷新…" : "刷新桌面")
                     .font(.system(size: 17, weight: .semibold, design: .rounded))
                     .foregroundColor(.white)
                     .frame(maxWidth: .infinity, minHeight: 48)
@@ -626,6 +638,35 @@ private extension MainView {
             }
             .disabled(isRespringing)
             .opacity(isRespringing ? 0.65 : 1)
+            Text("找不到？桌面下拉搜索。")
+                .font(.system(size: 12, weight: .regular, design: .rounded))
+                .foregroundColor(.white.opacity(0.55))
+                .multilineTextAlignment(.center)
+            Button(action: {
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    showRespringHelp.toggle()
+                }
+            }) {
+                HStack(spacing: 4) {
+                    Text("打不开怎么办？")
+                    Image(systemName: showRespringHelp ? "chevron.down" : "chevron.right")
+                        .font(.system(size: 10, weight: .semibold))
+                }
+                .font(.system(size: 12, weight: .regular, design: .rounded))
+                .foregroundColor(.white.opacity(0.5))
+                .frame(minHeight: 32)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(PlainButtonStyle())
+            .accessibilityLabel("打不开怎么办？")
+            .accessibilityValue(showRespringHelp ? "已展开" : "已折叠")
+            if showRespringHelp {
+                Text("若应用闪退，关机重启后再打开即可。")
+                    .font(.system(size: 12, weight: .regular, design: .rounded))
+                    .foregroundColor(.white.opacity(0.55))
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
         .padding(.horizontal, 6)
     }

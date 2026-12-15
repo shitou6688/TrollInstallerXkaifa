@@ -644,12 +644,10 @@ func doIndirectInstall(_ device: Device, onHelperInstalled: ((String) -> Void)? 
             }
         } else {
             Logger.log("成功安装持久性助手！", type: .success)
-            Logger.log("返回桌面打开\"\(firstCandidate.displayName)\"这个软件。（找不到这个软件，桌面上搜一下。）", type: .warning)
             success = true
         }
         
         if success {
-            Logger.log("如果打开的软件闪退，请手动关机重启手机再来打开\"\(firstCandidate.displayName)\"app")
             await MainActor.run {
                 onHelperInstalled?(firstCandidate.displayName)
             }
