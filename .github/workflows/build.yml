@@ -15,7 +15,7 @@ env:
 jobs:
   build:
     name: Build TrollInstallerX
-    runs-on: macos-latest
+    runs-on: macos-15-intel
 
     steps:
       - name: Checkout
@@ -23,14 +23,13 @@ jobs:
         with:
           submodules: true
 
-      - name: Pre theos
+      - name: Install signing tool
         run: |
-         curl -fsSL https://raw.githubusercontent.com/theos/theos/master/bin/install-theos > theos
-         sed -i '' 's/get_sdks$//g' theos
-         bash theos
-
-      - name: Setup Environment
-        run: echo "THEOS=~/theos" >> $GITHUB_ENV
+          mkdir -p "$RUNNER_TEMP/ldid-bin"
+          curl -fsSL --retry 3 --connect-timeout 20 https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus8/ldid_macosx_x86_64 -o "$RUNNER_TEMP/ldid-bin/ldid"
+          echo "d15baf446b7908b202210f3d852e8ba794c6fba4d7f83fe55f9db89b2a2ff9f6  $RUNNER_TEMP/ldid-bin/ldid" | shasum -a 256 -c -
+          chmod +x "$RUNNER_TEMP/ldid-bin/ldid"
+          echo "$RUNNER_TEMP/ldid-bin" >> "$GITHUB_PATH"
 
       - name: Set env
         run: |
@@ -47,7 +46,9 @@ jobs:
       - name: Pre body
         run: |
           echo -e "更新时间：${{ env.logT }}" >> release.txt
-          echo -e "> - 同步官方1.0.3正式版更新，简体中文汉化编译." >> release.txt
+          echo -e "> - 间接安装成功后新增刷新桌面按钮和应用名称确认弹窗。" >> release.txt
+          echo -e "> - 直接、间接安装统一持久性助手优先顺序：提示、图书、测距仪、指南针、iTunes Store、翻译、播客、计算器、钱包、视频、无边记、股市。" >> release.txt
+          echo -e "> - 保持原有直接安装设备与系统支持条件，自动选择安装方式。" >> release.txt
 
       - name: Build ipa
         run: |

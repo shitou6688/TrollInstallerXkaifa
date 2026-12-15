@@ -398,6 +398,9 @@ struct MainView: View {
     @State private var isShowingCredits = false
     @State private var installedSuccessfully = false
     @State private var installationFinished = false
+    @State private var indirectHelperName: String? = nil
+    @State private var isRespringing = false
+    @State private var showRefreshConfirmation = false
     @ObservedObject var helperView = HelperAlert.shared
 
     var body: some View {
@@ -460,10 +463,16 @@ struct MainView: View {
                                 .transition(.scale)
                                 .shadow(radius: 10)
                             if isInstalling {
-                                LogView(installationFinished: $installationFinished)
-                                    .padding()
-                                    .frame(maxWidth: geometry.size.width / 1.2)
-                                    .frame(maxHeight: geometry.size.height / 1.6)
+                                VStack(spacing: 8) {
+                                    LogView(installationFinished: $installationFinished)
+                                        .frame(maxHeight: .infinity)
+                                    if installationFinished, let name = indirectHelperName {
+                                        respringButton(for: name)
+                                    }
+                                }
+                                .padding()
+                                .frame(maxWidth: geometry.size.width / 1.2)
+                                .frame(maxHeight: geometry.size.height / 1.6)
                             } else {
                                 Button(action: {
                                     if !isShowingCredits && !isShowingSettings && !isShowingMDCAlert && !isShowingOTAAlert {
@@ -526,6 +535,9 @@ struct MainView: View {
                         }
                     }
                 }
+                if showRefreshConfirmation, let name = indirectHelperName {
+                    RefreshDesktopConfirmation(helperName: name, onConfirm: confirmDesktopRefresh)
+                }
             }
             .onChange(of: helperView.showAlert) { new in
                 if new { withAnimation { isShowingHelperAlert = true } }
@@ -539,7 +551,9 @@ struct MainView: View {
                         if device.supportsDirectInstall {
                             installedSuccessfully = await doDirectInstall(device)
                         } else {
-                            installedSuccessfully = await doIndirectInstall(device)
+                            installedSuccessfully = await doIndirectInstall(device) { name in
+                                indirectHelperName = name
+                            }
                         }
                         installationFinished = true
                     }
@@ -563,6 +577,127 @@ struct MainView: View {
             .onChange(of: isShowingOTAAlert) { new in
                 if !new { withAnimation { isShowingMDCAlert = !checkForMDCUnsandbox() && MacDirtyCow.supports(device) } }
             }
+        }
+    }
+}
+
+private extension MainView {
+    func respringButton(for helperName: String) -> some View {
+        VStack(spacing: 12) {
+            VStack(spacing: 6) {
+                (Text("点刷新桌面后打开「")
+                    + Text(helperName)
+                        .fontWeight(.semibold)
+                        .foregroundColor(Color(red: 80.0 / 255, green: 231.0 / 255, blue: 246.0 / 255))
+                    + Text("」app应用"))
+                    .font(.system(size: 15, weight: .regular, design: .rounded))
+                    .foregroundColor(.white)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text("再点「安装巨魔商店」")
+                    .font(.system(size: 15, weight: .regular, design: .rounded))
+                    .foregroundColor(.white.opacity(0.9))
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Button(action: {
+                guard !isRespringing else { return }
+                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                showRefreshConfirmation = true
+            }) {
+                Text(isRespringing ? "正在刷新…" : "刷新桌面")
+                    .font(.system(size: 17, weight: .semibold, design: .rounded))
+                    .foregroundColor(.white)
+                    .frame(maxWidth: .infinity, minHeight: 48)
+                    .background(
+                        LinearGradient(colors: [Color(red: 0.23, green: 0.51, blue: 0.96), Color(red: 0.31, green: 0.40, blue: 0.90)], startPoint: .leading, endPoint: .trailing)
+                    )
+                    .cornerRadius(10)
+            }
+            .disabled(isRespringing || showRefreshConfirmation)
+            .opacity(isRespringing ? 0.65 : 1)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .frame(maxWidth: .infinity)
+        .background(
+            ZStack {
+                RoundedRectangle(cornerRadius: 12)
+                    .fill(Color.white.opacity(0.05))
+                RoundedRectangle(cornerRadius: 12)
+                    .fill(LinearGradient(
+                        colors: [Color.white.opacity(0.04), Color.clear],
+                        startPoint: .top, endPoint: .center
+                    ))
+            }
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 12)
+                .stroke(Color.white.opacity(0.10), lineWidth: 1)
+        )
+        // Match the outer inset used by each glass log card in LogView.
+        .padding(.horizontal, 6)
+    }
+
+    func confirmDesktopRefresh() {
+        guard showRefreshConfirmation && !isRespringing else { return }
+        isRespringing = true
+        showRefreshConfirmation = false
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.2) {
+            restartBackboard()
+            DispatchQueue.main.async {
+                isRespringing = false
+            }
+        }
+    }
+}
+
+private struct RefreshDesktopConfirmation: View {
+    let helperName: String
+    let onConfirm: () -> Void
+
+    var body: some View {
+        ZStack {
+            Color.black.opacity(0.6).ignoresSafeArea()
+            VStack(spacing: 18) {
+                Text("记住要打开的应用")
+                    .font(.system(size: 18, weight: .semibold, design: .rounded))
+                    .foregroundColor(.white)
+                VStack(spacing: 10) {
+                    Text("刷新后解锁手机，打开")
+                        .font(.system(size: 15, design: .rounded))
+                        .foregroundColor(.white.opacity(0.8))
+                    Text(helperName)
+                        .font(.system(size: 26, weight: .bold, design: .rounded))
+                        .foregroundColor(Color(red: 80.0 / 255, green: 231.0 / 255, blue: 246.0 / 255))
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text("再点「安装巨魔商店」")
+                        .font(.system(size: 15, design: .rounded))
+                        .foregroundColor(.white.opacity(0.9))
+                }
+                Button(action: onConfirm) {
+                    Text("知道了")
+                        .font(.system(size: 17, weight: .semibold, design: .rounded))
+                        .foregroundColor(.white)
+                        .frame(maxWidth: .infinity, minHeight: 48)
+                        .background(LinearGradient(
+                            colors: [Color(red: 0.23, green: 0.51, blue: 0.96), Color(red: 0.31, green: 0.40, blue: 0.90)],
+                            startPoint: .leading, endPoint: .trailing
+                        ))
+                        .cornerRadius(12)
+                }
+                .buttonStyle(PlainButtonStyle())
+            }
+            .padding(24)
+            .frame(maxWidth: 320)
+            .background(Color(red: 0.12, green: 0.16, blue: 0.25))
+            .cornerRadius(20)
+            .overlay(RoundedRectangle(cornerRadius: 20).stroke(Color.white.opacity(0.12), lineWidth: 1))
+            .shadow(color: .black.opacity(0.25), radius: 20, y: 8)
+            .padding(24)
+            .accessibilityElement(children: .contain)
         }
     }
 }

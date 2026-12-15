@@ -580,7 +580,7 @@ func doDirectInstall(_ device: Device) async -> Bool {
     return true
 }
 
-func doIndirectInstall(_ device: Device) async -> Bool {
+func doIndirectInstall(_ device: Device, onHelperInstalled: ((String) -> Void)? = nil) async -> Bool {
     let exploit = selectExploit(device)
     
     Logger.log("正运行在 \(device.modelIdentifier) 设备上的 iOS 版本为 \(device.version.readableString)")
@@ -617,15 +617,14 @@ func doIndirectInstall(_ device: Device) async -> Bool {
     
     let apps = get_installed_apps() as? [String]
     var candidates = [InstalledApp]()
-    for app in apps ?? [String]() {
-        print(app)
-        for candidate in persistenceHelperCandidates {
-            if app.components(separatedBy: "/")[1].replacingOccurrences(of: ".app", with: "") == candidate.bundleName {
-                candidates.append(candidate)
-                candidates[candidates.count - 1].isInstalled = true
-                candidates[candidates.count - 1].bundlePath = "/var/containers/Bundle/Application/" + app
-            }
-        }
+    for app in apps ?? [String]() { print(app) }
+    // Use the same candidate priority as direct installation, regardless of directory order.
+    for candidate in persistenceHelperCandidates {
+        guard let app = apps?.first(where: { ($0 as NSString).lastPathComponent == candidate.bundleName + ".app" }) else { continue }
+        var installedCandidate = candidate
+        installedCandidate.isInstalled = true
+        installedCandidate.bundlePath = "/var/containers/Bundle/Application/" + app
+        candidates.append(installedCandidate)
     }
     
     persistenceHelperCandidates = candidates
@@ -644,12 +643,13 @@ func doIndirectInstall(_ device: Device) async -> Bool {
             }
         } else {
             Logger.log("成功安装持久性助手！", type: .success)
-            Logger.log("返回桌面打开\"\(firstCandidate.displayName)\"这个软件。（找不到这个软件，桌面上搜一下。）", type: .warning)
             success = true
         }
         
         if success {
-            Logger.log("如果打开的软件闪退，请手动关机重启手机再来打开\"\(firstCandidate.displayName)\"app")
+            await MainActor.run {
+                onHelperInstalled?(firstCandidate.displayName)
+            }
         }
         return true
     }
