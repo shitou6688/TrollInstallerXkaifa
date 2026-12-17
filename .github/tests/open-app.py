@@ -5,17 +5,19 @@ import tempfile
 
 source = Path('TrollInstallerX/Installer/install.m').read_text()
 function = source[source.index('bool open_installed_app('):source.index('// Install TrollStore')]
+# Change only the lookup target so the test never reaches macOS LaunchServices.
+function = function.replace('@"LSApplicationWorkspace"', '@"TIXMockWorkspace"')
 fixture = r'''
 #import <Foundation/Foundation.h>
 #import <objc/message.h>
 #import <assert.h>
 static int calls = 0;
 static int mode = 0;
-@interface LSApplicationWorkspace : NSObject
+@interface TIXMockWorkspace : NSObject
 + (id)defaultWorkspace;
 - (BOOL)openApplicationWithBundleID:(NSString *)identifier;
 @end
-@implementation LSApplicationWorkspace
+@implementation TIXMockWorkspace
 + (id)defaultWorkspace { return mode == 3 ? nil : [self new]; }
 - (BOOL)openApplicationWithBundleID:(NSString *)identifier {
     calls++;
