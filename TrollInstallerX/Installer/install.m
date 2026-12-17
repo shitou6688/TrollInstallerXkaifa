@@ -9,8 +9,37 @@
 
 #import <spawn.h>
 #import <sys/stat.h>
+#import <objc/message.h>
 
 #import "run.h"
+
+// This only asks LaunchServices to open an existing app. No installation or
+// privilege changes occur here. The caller must not interpret acceptance as
+// proof that the destination launched successfully.
+bool open_installed_app(NSString *bundleIdentifier) {
+    if (bundleIdentifier.length == 0 || ![NSThread isMainThread]) return false;
+    @try {
+        Class workspaceClass = NSClassFromString(@"LSApplicationWorkspace");
+        SEL defaultSelector = NSSelectorFromString(@"defaultWorkspace");
+        if (!workspaceClass || ![workspaceClass respondsToSelector:defaultSelector]) return false;
+        id workspace = ((id (*)(id, SEL))objc_msgSend)(workspaceClass, defaultSelector);
+        SEL openSelector = NSSelectorFromString(@"openApplicationWithBundleID:");
+        if (!workspace || ![workspace respondsToSelector:openSelector]) return false;
+        NSMethodSignature *signature = [workspace methodSignatureForSelector:openSelector];
+        if (!signature || signature.numberOfArguments != 3 ||
+            signature.methodReturnLength != sizeof(BOOL)) return false;
+        NSInvocation *invocation = [NSInvocation invocationWithMethodSignature:signature];
+        invocation.target = workspace;
+        invocation.selector = openSelector;
+        [invocation setArgument:&bundleIdentifier atIndex:2];
+        [invocation invoke];
+        BOOL accepted = NO;
+        [invocation getReturnValue:&accepted];
+        return accepted;
+    } @catch (NSException *exception) {
+        return false;
+    }
+}
 
 // Install TrollStore
 bool install_trollstore(NSString *tar) {

@@ -47,6 +47,7 @@ jobs:
         run: |
           echo -e "更新时间：${{ env.logT }}" >> release.txt
           echo -e "> - 间接安装：失败状态修正、刷新桌面确认、重开工具保留注入应用提醒。" >> release.txt
+          echo -e "> - 间接安装：重开工具可打开对应应用，新增闪退重启提示和重新安装确认。" >> release.txt
           echo -e "> - 内核预下载保存完成后再标记成功，取消后的旧任务不再覆盖文件。" >> release.txt
           echo -e "> - 界面版本与安装包版本统一。" >> release.txt
           echo -e "> - 直接、间接安装统一持久性助手优先顺序：提示、图书、测距仪、指南针、iTunes Store、翻译、播客、计算器、钱包、视频、无边记、股市。" >> release.txt
@@ -54,6 +55,9 @@ jobs:
 
       - name: Test preloader state
         run: python3 .github/tests/preloader.py
+
+      - name: Test app launch handling
+        run: python3 .github/tests/open-app.py
 
       - name: Build ipa
         run: |

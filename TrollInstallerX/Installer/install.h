@@ -9,6 +9,7 @@
 #define install_h
 
 NSString *find_path_for_app(NSString *appName);
+bool open_installed_app(NSString *bundleIdentifier);
 bool install_trollstore(NSString *tar);
 bool install_persistence_helper(NSString *app);
 
