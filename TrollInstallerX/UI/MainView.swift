@@ -402,16 +402,30 @@ struct MainView: View {
     @State private var isRespringing = false
     @State private var showRefreshConfirmation = false
     @AppStorage("pendingIndirectHelperName") private var pendingHelperName = ""
+    @AppStorage("pendingIndirectHelperBundleID") private var pendingHelperBundleID = ""
+    @State private var showOpenHelperError = false
     @State private var showReinjectConfirmation = false
     @ObservedObject var helperView = HelperAlert.shared
 
+    private var usesDirectInstall: Bool {
+#if TIX_FORCE_INDIRECT_TEST
+        return false
+#else
+        return device.supportsDirectInstall
+#endif
+    }
+
     private var hasPendingIndirectInstallation: Bool {
-        !device.supportsDirectInstall && !pendingHelperName.isEmpty
+        !usesDirectInstall && !pendingHelperName.isEmpty
     }
 
     private var versionLabel: String {
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "未知"
+        #if TIX_FORCE_INDIRECT_TEST
+        return "版本号：\(version)（16.1 跳转测试）"
+#else
         return "版本号：\(version)"
+#endif
     }
 
     var body: some View {
@@ -470,7 +484,7 @@ struct MainView: View {
                             RoundedRectangle(cornerRadius: 16, style: .continuous)
                                 .fill(Color.white.opacity(0.05))
                                 .frame(maxWidth: geometry.size.width / 1.2)
-                                .frame(maxHeight: isInstalling ? geometry.size.height / 1.6 : (hasPendingIndirectInstallation ? 270 : 60))
+                                .frame(maxHeight: isInstalling ? geometry.size.height / 1.6 : (hasPendingIndirectInstallation ? 320 : 60))
                                 .transition(.scale)
                                 .shadow(radius: 10)
                             if isInstalling {
@@ -539,7 +553,7 @@ struct MainView: View {
                 }
                 if helperView.showAlert {
                     PopupView(isShowingAlert: $isShowingHelperAlert, shouldAllowDismiss: false, content: {
-                        PersistenceHelperView(isShowingHelperAlert: $isShowingHelperAlert, allowNoPersistenceHelper: device.supportsDirectInstall)
+                        PersistenceHelperView(isShowingHelperAlert: $isShowingHelperAlert, allowNoPersistenceHelper: usesDirectInstall)
                     })
                 }
                 if showActivation {
@@ -560,6 +574,7 @@ struct MainView: View {
                     message: Text("上次已注入「\(pendingHelperName)」。请先尝试打开该应用继续安装；确认需要重新注入时再继续。"),
                     primaryButton: .destructive(Text("重新注入")) {
                         pendingHelperName = ""
+                        pendingHelperBundleID = ""
                         indirectHelperName = nil
                         installationFinished = false
                         installedSuccessfully = false
@@ -580,10 +595,11 @@ struct MainView: View {
             .onChange(of: isInstalling) { _ in
                 Task {
                     if device.isSupported {
-                        if device.supportsDirectInstall {
+                        if usesDirectInstall {
                             installedSuccessfully = await doDirectInstall(device)
                         } else {
-                            installedSuccessfully = await doIndirectInstall(device) { name in
+                            installedSuccessfully = await doIndirectInstall(device) { name, bundleID in
+                                pendingHelperBundleID = bundleID
                                 pendingHelperName = name
                                 UserDefaults.standard.synchronize()
                                 indirectHelperName = name
@@ -618,7 +634,7 @@ struct MainView: View {
 private extension MainView {
     var pendingInstallationReminder: some View {
         VStack(spacing: 14) {
-            Text("上次已注入，请打开")
+            Text("上次已注入，点击下方打开")
                 .font(.system(size: 16, weight: .medium, design: .rounded))
                 .foregroundColor(.white.opacity(0.9))
             Text(pendingHelperName)
@@ -628,17 +644,48 @@ private extension MainView {
             Text("再点「安装巨魔商店」")
                 .font(.system(size: 15, design: .rounded))
                 .foregroundColor(.white.opacity(0.9))
-            Button("已完成安装，清除提醒") { pendingHelperName = "" }
+            Button("打开「\(pendingHelperName)」") { openPendingHelper() }
                 .font(.system(size: 16, weight: .semibold))
                 .foregroundColor(.white)
                 .frame(maxWidth: .infinity, minHeight: 48)
                 .background(LinearGradient(colors: [Color(red: 0.23, green: 0.51, blue: 0.96), Color(red: 0.31, green: 0.40, blue: 0.90)], startPoint: .leading, endPoint: .trailing))
                 .cornerRadius(10)
+            Button("已完成安装，清除提醒") {
+                pendingHelperName = ""
+                pendingHelperBundleID = ""
+            }
+                .font(.system(size: 14))
+                .foregroundColor(.white.opacity(0.7))
             Button("重新注入") { showReinjectConfirmation = true }
                 .font(.system(size: 14))
                 .foregroundColor(.white.opacity(0.6))
         }
         .padding(14)
+        .alert(isPresented: $showOpenHelperError) {
+            Alert(
+                title: Text("未能打开「\(pendingHelperName)」"),
+                message: Text("请返回桌面，手动打开该应用，再点「安装巨魔商店」。"),
+                dismissButton: .default(Text("知道了"))
+            )
+        }
+    }
+
+    func openPendingHelper() {
+        // Name lookup also supports reminders saved by older installer versions.
+        let candidates = persistenceHelperCandidates
+        let candidate = pendingHelperBundleID.isEmpty
+            ? candidates.first(where: { $0.displayName == pendingHelperName })
+            : candidates.first(where: { $0.bundleIdentifier == pendingHelperBundleID })
+        guard let helper = candidate else {
+            showOpenHelperError = true
+            return
+        }
+        pendingHelperBundleID = helper.bundleIdentifier
+        if !open_installed_app(helper.bundleIdentifier) {
+            showOpenHelperError = true
+        }
+        // A launch request is not proof of a successful launch or completed installation.
+        // Keep the reminder until the user explicitly clears it.
     }
 
     func respringButton(for helperName: String) -> some View {

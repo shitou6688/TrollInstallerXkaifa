@@ -2,7 +2,7 @@
 
 set -e
 
-xcodebuild -configuration Release -derivedDataPath DerivedData/TrollInstallerX -destination 'generic/platform=iOS' -scheme TrollInstallerX CODE_SIGNING_ALLOWED="NO" CODE_SIGNING_REQUIRED="NO" CODE_SIGN_IDENTITY=""
+xcodebuild -configuration Release -derivedDataPath DerivedData/TrollInstallerX -destination 'generic/platform=iOS' -scheme TrollInstallerX CODE_SIGNING_ALLOWED="NO" CODE_SIGNING_REQUIRED="NO" CODE_SIGN_IDENTITY="" "$@"
 cp Resources/ents.plist DerivedData/TrollInstallerX/Build/Products/Release-iphoneos/
 pushd DerivedData/TrollInstallerX/Build/Products/Release-iphoneos
 rm -rf Payload TrollInstallerX.ipa
