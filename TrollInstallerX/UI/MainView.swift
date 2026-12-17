@@ -570,9 +570,9 @@ struct MainView: View {
             }
             .alert(isPresented: $showReinjectConfirmation) {
                 Alert(
-                    title: Text("重新注入？"),
-                    message: Text("上次已注入「\(pendingHelperName)」。请先尝试打开该应用继续安装；确认需要重新注入时再继续。"),
-                    primaryButton: .destructive(Text("重新注入")) {
+                    title: Text("重新安装？"),
+                    message: Text("若打开「\(pendingHelperName)」闪退，请先关机重启。仍无法安装时，再重新安装。"),
+                    primaryButton: .destructive(Text("重新安装")) {
                         pendingHelperName = ""
                         pendingHelperBundleID = ""
                         indirectHelperName = nil
@@ -650,13 +650,12 @@ private extension MainView {
                 .frame(maxWidth: .infinity, minHeight: 48)
                 .background(LinearGradient(colors: [Color(red: 0.23, green: 0.51, blue: 0.96), Color(red: 0.31, green: 0.40, blue: 0.90)], startPoint: .leading, endPoint: .trailing))
                 .cornerRadius(10)
-            Button("已完成安装，清除提醒") {
-                pendingHelperName = ""
-                pendingHelperBundleID = ""
-            }
-                .font(.system(size: 14))
-                .foregroundColor(.white.opacity(0.7))
-            Button("重新注入") { showReinjectConfirmation = true }
+            Text("打开闪退？请手动关机重启\n再打开「\(pendingHelperName)」")
+                .font(.system(size: 13, design: .rounded))
+                .foregroundColor(.white.opacity(0.6))
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+            Button("重新安装") { showReinjectConfirmation = true }
                 .font(.system(size: 14))
                 .foregroundColor(.white.opacity(0.6))
         }
