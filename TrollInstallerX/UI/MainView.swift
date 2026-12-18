@@ -647,7 +647,7 @@ private extension MainView {
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
             Button("打开「\(pendingHelperName)」") { openPendingHelper() }
-                .font(.system(size: 18, weight: .semibold))
+                .font(.system(size: 18, weight: .semibold, design: .rounded))
                 .foregroundColor(.white)
                 .frame(maxWidth: .infinity, minHeight: 56)
                 .background(LinearGradient(colors: [Color(red: 0.23, green: 0.51, blue: 0.96), Color(red: 0.31, green: 0.40, blue: 0.90)], startPoint: .leading, endPoint: .trailing))
@@ -658,14 +658,25 @@ private extension MainView {
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
             VStack(spacing: 8) {
-                Text("打开后闪退？请关机重启，再打开「\(pendingHelperName)」。")
+                (Text("打开后闪退？请关机重启，再打开「")
+                    + Text(pendingHelperName)
+                        .fontWeight(.bold)
+                        .foregroundColor(Color(red: 80.0 / 255, green: 231.0 / 255, blue: 246.0 / 255))
+                    + Text("」。"))
                     .font(.system(size: 13, design: .rounded))
-                    .foregroundColor(.white.opacity(0.65))
+                    .foregroundColor(Color(red: 255.0 / 255, green: 196.0 / 255, blue: 107.0 / 255).opacity(0.9))
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
                 Button("还是不行？重新安装") { showReinjectConfirmation = true }
-                    .font(.system(size: 13))
-                    .foregroundColor(.white.opacity(0.55))
+                    .font(.system(size: 13, design: .rounded))
+                    .foregroundColor(.white.opacity(0.75))
+                    .overlay(
+                        Rectangle()
+                            .frame(height: 1)
+                            .foregroundColor(.white.opacity(0.45))
+                            .offset(y: 2),
+                        alignment: .bottom
+                    )
             }
             .padding(.top, 12)
         }
