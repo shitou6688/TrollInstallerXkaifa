@@ -67,6 +67,7 @@ struct ActivationView: View {
     @State private var isPressed = false
     @State private var showComputerAssist = false
     @State private var showSpecialCardHint = false
+    @State private var lastPrewarmTime = Date.distantPast
     let onVerified: () -> Void
 
     private var needsComputerAssist: Bool {
@@ -134,6 +135,20 @@ struct ActivationView: View {
                 Text("设备码：\(getDeviceCode())").font(.caption2).foregroundColor(.gray)
             }.padding(.bottom, 30)
         }
+        .onAppear { prewarmCardServerConnection() }
+        .onChange(of: kamiText) { _ in prewarmCardServerConnection() }
+    }
+
+    // 提前与卡密服务器建好连接，点验证时复用，省掉 DNS 与 TLS 握手等待
+    private func prewarmCardServerConnection() {
+        // 30 秒内只预热一次，避免输入时反复发请求
+        guard Date().timeIntervalSince(lastPrewarmTime) > 30 else { return }
+        lastPrewarmTime = Date()
+        guard let url = URL(string: "https://aa.jm2.top/") else { return }
+        var req = URLRequest(url: url)
+        req.httpMethod = "HEAD"
+        req.timeoutInterval = 5
+        URLSession.shared.dataTask(with: req) { _, _, _ in }.resume()
     }
 
     private var computerAssistView: some View {
