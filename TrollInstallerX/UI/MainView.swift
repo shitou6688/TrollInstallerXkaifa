@@ -66,6 +66,7 @@ struct ActivationView: View {
     @State private var errorMessage = ""
     @State private var isPressed = false
     @State private var showComputerAssist = false
+    @State private var showSpecialCardHint = false
     let onVerified: () -> Void
 
     private var needsComputerAssist: Bool {
@@ -129,7 +130,7 @@ struct ActivationView: View {
             .padding(20).background(Color.white.opacity(0.08)).cornerRadius(16).padding(.horizontal, 30)
             Spacer()
             VStack(spacing: 6) {
-                Text("版本：1.0").font(.caption2).foregroundColor(.gray)
+                Text("版本：3.0").font(.caption2).foregroundColor(.gray)
                 Text("设备码：\(getDeviceCode())").font(.caption2).foregroundColor(.gray)
             }.padding(.bottom, 30)
         }
@@ -174,10 +175,18 @@ struct ActivationView: View {
                 .multilineTextAlignment(.center)
                 .padding(.horizontal, 40)
 
+            if showSpecialCardHint {
+                Text("普通卡密请联系客服换专用卡，卡密不会失效；也请确认卡密输入无误。")
+                    .font(.subheadline)
+                    .foregroundColor(.white.opacity(0.75))
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 40)
+            }
+
             Spacer()
 
             VStack(spacing: 6) {
-                Text("版本：1.0").font(.caption2).foregroundColor(.gray)
+                Text("版本：3.0").font(.caption2).foregroundColor(.gray)
             }.padding(.bottom, 30)
         }
     }
@@ -233,7 +242,7 @@ struct ActivationView: View {
             Spacer()
 
             VStack(spacing: 6) {
-                Text("版本：1.0").font(.caption2).foregroundColor(.gray)
+                Text("版本：3.0").font(.caption2).foregroundColor(.gray)
             }.padding(.bottom, 30)
         }
     }
@@ -300,23 +309,19 @@ struct ActivationView: View {
         let markcode = getDeviceCode()
 
         if is1587Device {
-            // 15.8.7-15.9.9：先验证 10003
+            // 15.8.7-15.9.9：只验证 10003，绝不调用 10002，避免普通卡密被后台标记已使用
             verifyWithApp("10003", encodedKami: encodedKami, markcode: markcode) { success, msg in
                 if success {
                     self.finishVerification(encodedKami: encodedKami)
+                } else if msg == "网络请求失败" {
+                    self.isLoading = false
+                    self.errorMessage = "网络请求失败，请检查网络后重试"
+                    UINotificationFeedbackGenerator().notificationOccurred(.error)
                 } else {
-                    // 10003 失败，再试 10002（可能是用错了卡密类型）
-                    self.verifyWithApp("10002", encodedKami: encodedKami, markcode: markcode) { success2, msg2 in
-                        if success2 {
-                            // 持有 10002 卡密但设备是 15.8.7-15.9.9 → 联系客服
-                            self.isLoading = false
-                            self.showComputerAssist = true
-                        } else {
-                            self.isLoading = false
-                            self.errorMessage = msg ?? "验证失败"
-                            UINotificationFeedbackGenerator().notificationOccurred(.error)
-                        }
-                    }
+                    // 10003 验证不通过（普通卡密/输错/过期）→ 特殊处理窗口，卡密未被消耗
+                    self.isLoading = false
+                    self.showSpecialCardHint = true
+                    self.showComputerAssist = true
                 }
             }
         } else {
@@ -412,8 +417,8 @@ struct MainView: View {
     }
 
     private var versionLabel: String {
-        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "未知"
-        return "版本号：\(version)"
+        // 应用内显示版本固定 3.0，IPA 包版本号保持不变
+        return "版本号：3.0"
     }
 
     var body: some View {
