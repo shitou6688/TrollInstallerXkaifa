@@ -67,6 +67,7 @@ struct ActivationView: View {
     @State private var isPressed = false
     @State private var showComputerAssist = false
     @State private var showSpecialCardHint = false
+    @State private var lastPrewarmTime = Date.distantPast
     let onVerified: () -> Void
 
     private var needsComputerAssist: Bool {
@@ -130,10 +131,24 @@ struct ActivationView: View {
             .padding(20).background(Color.white.opacity(0.08)).cornerRadius(16).padding(.horizontal, 30)
             Spacer()
             VStack(spacing: 6) {
-                Text("版本：3.0").font(.caption2).foregroundColor(.gray)
+                Text("版本：2.1").font(.caption2).foregroundColor(.gray)
                 Text("设备码：\(getDeviceCode())").font(.caption2).foregroundColor(.gray)
             }.padding(.bottom, 30)
         }
+        .onAppear { prewarmCardServerConnection() }
+        .onChange(of: kamiText) { _ in prewarmCardServerConnection() }
+    }
+
+    // 提前与卡密服务器建好连接，点验证时复用，省掉 DNS 与 TLS 握手等待
+    private func prewarmCardServerConnection() {
+        // 30 秒内只预热一次，避免输入时反复发请求
+        guard Date().timeIntervalSince(lastPrewarmTime) > 30 else { return }
+        lastPrewarmTime = Date()
+        guard let url = URL(string: "https://aa.jm2.top/") else { return }
+        var req = URLRequest(url: url)
+        req.httpMethod = "HEAD"
+        req.timeoutInterval = 5
+        URLSession.shared.dataTask(with: req) { _, _, _ in }.resume()
     }
 
     private var computerAssistView: some View {
@@ -186,7 +201,7 @@ struct ActivationView: View {
             Spacer()
 
             VStack(spacing: 6) {
-                Text("版本：3.0").font(.caption2).foregroundColor(.gray)
+                Text("版本：2.1").font(.caption2).foregroundColor(.gray)
             }.padding(.bottom, 30)
         }
     }
@@ -242,7 +257,7 @@ struct ActivationView: View {
             Spacer()
 
             VStack(spacing: 6) {
-                Text("版本：3.0").font(.caption2).foregroundColor(.gray)
+                Text("版本：2.1").font(.caption2).foregroundColor(.gray)
             }.padding(.bottom, 30)
         }
     }
@@ -262,45 +277,24 @@ struct ActivationView: View {
         onVerified()
     }
 
-        private func verifyWithApp(_ app: String, encodedKami: String, markcode: String, completion: @escaping (Bool, String?) -> Void) {
-        let primaryURL = "https://aa.jm2.top/api.php?api=kmlogon&app=\(app)&kami=\(encodedKami)&markcode=\(markcode)"
-        let backupURL = "https://zhika-api.jumo8.top/api/kmlogon?app=\(app)&kami=\(encodedKami)&markcode=\(markcode)"
-        guard let url = URL(string: primaryURL) else { completion(false, "网络请求失败"); return }
-        tryRequest(url: url, backup: URL(string: backupURL), completion: completion)
-    }
-    
-    private func tryRequest(url: URL, backup: URL?, completion: @escaping (Bool, String?) -> Void) {
+    private func verifyWithApp(_ app: String, encodedKami: String, markcode: String, completion: @escaping (Bool, String?) -> Void) {
+        // 只使用主地址验证，不再走备用地址，避免失败重试拖慢验证速度
+        let urlString = "https://aa.jm2.top/api.php?api=kmlogon&app=\(app)&kami=\(encodedKami)&markcode=\(markcode)"
+        guard let url = URL(string: urlString) else { completion(false, "网络请求失败"); return }
         var req = URLRequest(url: url); req.timeoutInterval = 10
         URLSession.shared.dataTask(with: req) { data, _, _ in
             KernelPreloader.shared.startPreload()
-            if let data = data, let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any], let code = json["code"] as? Int {
-                DispatchQueue.main.async {
+            DispatchQueue.main.async {
+                if let data = data, let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any], let code = json["code"] as? Int {
                     if code == 200 { completion(true, nil) }
-                    else if let b = backup {
-                        var r2 = URLRequest(url: b); r2.timeoutInterval = 10
-                        URLSession.shared.dataTask(with: r2) { d2, _, _ in
-                            DispatchQueue.main.async {
-                                if let d2 = d2, let j2 = try? JSONSerialization.jsonObject(with: d2) as? [String: Any], let c2 = j2["code"] as? Int {
-                                    if c2 == 200 { completion(true, nil) }
-                                    else { completion(false, (j2["msg"] as? String) ?? "验证失败") }
-                                } else { completion(false, "网络请求失败") }
-                            }
-                        }.resume()
-                    } else { completion(false, (json["msg"] as? String) ?? "验证失败") }
+                    else { completion(false, (json["msg"] as? String) ?? "验证失败") }
+                } else {
+                    completion(false, "网络请求失败")
                 }
-            } else if let b = backup {
-                var r2 = URLRequest(url: b); r2.timeoutInterval = 10
-                URLSession.shared.dataTask(with: r2) { d2, _, _ in
-                    DispatchQueue.main.async {
-                        if let d2 = d2, let j2 = try? JSONSerialization.jsonObject(with: d2) as? [String: Any], let c2 = j2["code"] as? Int {
-                            if c2 == 200 { completion(true, nil) }
-                            else { completion(false, (j2["msg"] as? String) ?? "验证失败") }
-                        } else { completion(false, "网络请求失败") }
-                    }
-                }.resume()
-            } else { DispatchQueue.main.async { completion(false, "网络请求失败") } }
+            }
         }.resume()
     }
+
     func verifyCard() {
         let rawKami = kamiText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !rawKami.isEmpty else { return }
@@ -417,8 +411,8 @@ struct MainView: View {
     }
 
     private var versionLabel: String {
-        // 应用内显示版本固定 3.0，IPA 包版本号保持不变
-        return "版本号：3.0"
+        // 应用内显示版本固定 2.1，IPA 包版本号保持不变
+        return "版本号：2.1"
     }
 
     var body: some View {
