@@ -70,82 +70,134 @@ func tryKernelIndexDownload(_ outPath: String) -> Bool {
     let compression = (entry["compression"] as? NSNumber)?.intValue ?? 8
     NSLog("[KernelIndex] 索引命中 %@|%@，直连苹果 CDN 下载 %lld 字节", model, build, length)
 
-    for attempt in 1...3 {
-        var request = URLRequest(url: url)
-        request.timeoutInterval = 120
-        request.setValue("bytes=\(offset)-\(offset + length - 1)", forHTTPHeaderField: "Range")
-        request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
-        request.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 16_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.6 Mobile/15E148 Safari/604.1", forHTTPHeaderField: "User-Agent")
-        let config = URLSessionConfiguration.default
-        config.timeoutIntervalForRequest = 120
-        config.timeoutIntervalForResource = 900
-        let session = URLSession(configuration: config)
-        let semaphore = DispatchSemaphore(value: 0)
-        var resultData: Data?
-        var statusCode = 0
-        session.dataTask(with: request) { data, response, _ in
-            resultData = data
-            statusCode = (response as? HTTPURLResponse)?.statusCode ?? 0
-            semaphore.signal()
-        }.resume()
-        _ = semaphore.wait(timeout: .now() + 900)
-        session.invalidateAndCancel()
+    // 分片并发：单连接碰上 CDN 远节点会慢（实测 26 秒），切 8 片并行
+    // Range 下载，每片独立连接、失败/超时换新连接重试，拼回后统一校验。
+    let startTime = Date()
+    Logger.setKernelDownloadProgress(0)
+    var downloadSucceeded = false
+    defer { if !downloadSucceeded { Logger.setKernelDownloadProgress(nil) } }
+    let chunkSize: Int64 = 2 * 1024 * 1024 + 512 * 1024
+    let chunkCount = max(1, min(8, Int((length + chunkSize - 1) / chunkSize)))
+    let actualChunkSize = (length + Int64(chunkCount) - 1) / Int64(chunkCount)
+    NSLog("[KernelIndex] 分片并发下载：%d 片，每片约 %lld 字节", chunkCount, actualChunkSize)
 
-        guard var payload = resultData else {
-            NSLog("[KernelIndex] 第 %d 次直连无响应", attempt)
-            continue
-        }
-        if statusCode == 200 {
-            // CDN 忽略了 Range：只接受能安全切片的小响应，整包 IPSW 不缓冲。
-            guard payload.count <= 128 * 1024 * 1024,
-                  offset + length <= payload.count else {
-                NSLog("[KernelIndex] CDN 返回 200 且过大，放弃直连")
-                return false
-            }
-            payload = payload.subdata(in: Int(offset)..<Int(offset + length))
-        } else if statusCode != 206 {
-            NSLog("[KernelIndex] 第 %d 次直连 HTTP %d", attempt, statusCode)
-            continue
-        }
-        guard payload.count == length else {
-            NSLog("[KernelIndex] 第 %d 次直连短读 %d/%lld", attempt, payload.count, length)
-            continue
-        }
+    let config = URLSessionConfiguration.default
+    config.timeoutIntervalForRequest = 20
+    config.timeoutIntervalForResource = 180
+    config.httpMaximumConnectionsPerHost = 16
+    let session = URLSession(configuration: config)
 
-        let kernel: Data
-        if compression == 0 {
-            kernel = payload
-        } else {
-            var dst = Data(count: uncompressedSize)
-            let decoded = dst.withUnsafeMutableBytes { dstPtr in
-                payload.withUnsafeBytes { srcPtr in
-                    compression_decode_buffer(
-                        dstPtr.bindMemory(to: UInt8.self).baseAddress!, uncompressedSize,
-                        srcPtr.bindMemory(to: UInt8.self).baseAddress!, payload.count,
-                        nil, COMPRESSION_ZLIB)
+    var chunks = [Data?](repeating: nil, count: chunkCount)
+    var chunkTasks = [Int: URLSessionDataTask]()
+    let chunksLock = NSLock()
+    let group = DispatchGroup()
+    for index in 0..<chunkCount {
+        let chunkStart = offset + Int64(index) * actualChunkSize
+        let chunkLength = min(actualChunkSize, offset + length - chunkStart)
+        group.enter()
+        DispatchQueue.global(qos: .userInitiated).async {
+            defer { group.leave() }
+            for attempt in 1...3 {
+                var request = URLRequest(url: url)
+                request.timeoutInterval = 20
+                request.setValue("bytes=\(chunkStart)-\(chunkStart + chunkLength - 1)", forHTTPHeaderField: "Range")
+                request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
+                request.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 16_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.6 Mobile/15E148 Safari/604.1", forHTTPHeaderField: "User-Agent")
+                let semaphore = DispatchSemaphore(value: 0)
+                var resultData: Data?
+                var statusCode = 0
+                let task = session.dataTask(with: request) { data, response, _ in
+                    resultData = data
+                    statusCode = (response as? HTTPURLResponse)?.statusCode ?? 0
+                    semaphore.signal()
                 }
+                chunksLock.lock()
+                chunkTasks[index] = task
+                chunksLock.unlock()
+                task.resume()
+                _ = semaphore.wait(timeout: .now() + 30)
+                if statusCode == 206, let data = resultData, data.count == chunkLength {
+                    chunksLock.lock()
+                    chunks[index] = data
+                    chunksLock.unlock()
+                    return
+                }
+                NSLog("[KernelIndex] 第 %d 片第 %d 次失败 HTTP %d %d/%lld", index, attempt, statusCode, resultData?.count ?? 0, chunkLength)
             }
-            guard decoded == uncompressedSize else {
-                NSLog("[KernelIndex] 解压失败 %d/%d", decoded, uncompressedSize)
-                return false
-            }
-            kernel = dst
-        }
-        guard kernel.count == uncompressedSize, kernelIndexCRC32(kernel) == expectedCRC else {
-            NSLog("[KernelIndex] CRC32 校验失败，回退官方源")
-            return false
-        }
-        do {
-            try kernel.write(to: URL(fileURLWithPath: outPath), options: .atomic)
-            NSLog("[KernelIndex] 直连下载成功 (%.1f MB)", Double(kernel.count) / 1048576.0)
-            return true
-        } catch {
-            NSLog("[KernelIndex] 写入失败: %@", error.localizedDescription)
-            return false
         }
     }
-    NSLog("[KernelIndex] 直连 3 次均失败，回退官方源")
-    return false
+    // 轮询各片已收字节数更新百分比进度（细粒度，不等整片完成）
+    let downloadDeadline = Date().addingTimeInterval(180)
+    var lastSampleTime = Date()
+    var lastSampleBytes: Int64 = 0
+    var smoothedSpeed: Double = 0
+    while group.wait(timeout: .now() + 0.2) == .timedOut && Date() < downloadDeadline {
+        chunksLock.lock()
+        let received = chunkTasks.values.reduce(Int64(0)) { $0 + $1.countOfBytesReceived }
+        chunksLock.unlock()
+        let now = Date()
+        let dt = now.timeIntervalSince(lastSampleTime)
+        if dt >= 0.5 {
+            let instant = Double(max(received - lastSampleBytes, 0)) / dt
+            smoothedSpeed = smoothedSpeed == 0 ? instant : smoothedSpeed * 0.6 + instant * 0.4
+            lastSampleTime = now
+            lastSampleBytes = received
+        }
+        Logger.setKernelDownloadProgress(min(Double(received) / Double(length), 0.99))
+        Logger.setKernelDownloadDetail(received: min(received, length), total: length, speed: smoothedSpeed)
+    }
+    session.invalidateAndCancel()
+
+    guard chunks.allSatisfy({ $0 != nil }) else {
+        NSLog("[KernelIndex] 分片下载失败，回退官方源")
+        return false
+    }
+    var payload = Data()
+    payload.reserveCapacity(Int(length))
+    for chunk in chunks { payload.append(chunk!) }
+    guard payload.count == length else {
+        NSLog("[KernelIndex] 拼接长度不对 %d/%lld，回退官方源", payload.count, length)
+        return false
+    }
+
+    let kernel: Data
+    if compression == 0 {
+        kernel = payload
+    } else {
+        var dst = Data(count: uncompressedSize)
+        let decoded = dst.withUnsafeMutableBytes { dstPtr in
+            payload.withUnsafeBytes { srcPtr in
+                compression_decode_buffer(
+                    dstPtr.bindMemory(to: UInt8.self).baseAddress!, uncompressedSize,
+                    srcPtr.bindMemory(to: UInt8.self).baseAddress!, payload.count,
+                    nil, COMPRESSION_ZLIB)
+            }
+        }
+        guard decoded == uncompressedSize else {
+            NSLog("[KernelIndex] 解压失败 %d/%d", decoded, uncompressedSize)
+            return false
+        }
+        kernel = dst
+    }
+    guard kernel.count == uncompressedSize, kernelIndexCRC32(kernel) == expectedCRC else {
+        NSLog("[KernelIndex] CRC32 校验失败，回退官方源")
+        return false
+    }
+    do {
+        try kernel.write(to: URL(fileURLWithPath: outPath), options: .atomic)
+        downloadSucceeded = true
+        Logger.setKernelDownloadProgress(1)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+            if Logger.shared.kernelDownloadProgress == 1 {
+                Logger.setKernelDownloadProgress(nil)
+            }
+        }
+        NSLog("[KernelIndex] 直连下载成功 (%.1f MB, %d 片, 耗时 %.1f 秒)", Double(kernel.count) / 1048576.0, chunkCount, Date().timeIntervalSince(startTime))
+        return true
+    } catch {
+        NSLog("[KernelIndex] 写入失败: %@", error.localizedDescription)
+        return false
+    }
 }
 
 // MARK: - KernelPreloader 后台预加载
