@@ -43,6 +43,21 @@ struct LogView: View {
                     } else {
                         VStack(alignment: .leading, spacing: 0) {
                             Spacer()
+                            if let progress = logger.kernelDownloadProgress {
+                                VStack(alignment: .leading, spacing: 8) {
+                                    Text("正在下载内核… \(Int(progress * 100))%")
+                                        .font(.system(size: 15, weight: .semibold, design: .rounded))
+                                        .foregroundColor(.white)
+                                    ProgressView(value: progress)
+                                        .progressViewStyle(LinearProgressViewStyle(tint: Color(red: 0.35, green: 0.60, blue: 0.95)))
+                                }
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 12)
+                                .background(RoundedRectangle(cornerRadius: 12).fill(Color.white.opacity(0.05)))
+                                .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.white.opacity(0.10), lineWidth: 1))
+                                .padding(.horizontal, 6)
+                                .padding(.bottom, 8)
+                            }
                             ForEach(Array(logger.logItems.enumerated()), id: \.element.id) { index, log in
                                 StepCardView(
                                     index: index,

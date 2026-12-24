@@ -73,6 +73,9 @@ func tryKernelIndexDownload(_ outPath: String) -> Bool {
     // 分片并发：单连接碰上 CDN 远节点会慢（实测 26 秒），切 8 片并行
     // Range 下载，每片独立连接、失败/超时换新连接重试，拼回后统一校验。
     let startTime = Date()
+    Logger.setKernelDownloadProgress(0)
+    var downloadSucceeded = false
+    defer { if !downloadSucceeded { Logger.setKernelDownloadProgress(nil) } }
     let chunkSize: Int64 = 2 * 1024 * 1024 + 512 * 1024
     let chunkCount = max(1, min(8, Int((length + chunkSize - 1) / chunkSize)))
     let actualChunkSize = (length + Int64(chunkCount) - 1) / Int64(chunkCount)
@@ -85,6 +88,7 @@ func tryKernelIndexDownload(_ outPath: String) -> Bool {
     let session = URLSession(configuration: config)
 
     var chunks = [Data?](repeating: nil, count: chunkCount)
+    var chunkTasks = [Int: URLSessionDataTask]()
     let chunksLock = NSLock()
     let group = DispatchGroup()
     for index in 0..<chunkCount {
@@ -102,11 +106,15 @@ func tryKernelIndexDownload(_ outPath: String) -> Bool {
                 let semaphore = DispatchSemaphore(value: 0)
                 var resultData: Data?
                 var statusCode = 0
-                session.dataTask(with: request) { data, response, _ in
+                let task = session.dataTask(with: request) { data, response, _ in
                     resultData = data
                     statusCode = (response as? HTTPURLResponse)?.statusCode ?? 0
                     semaphore.signal()
-                }.resume()
+                }
+                chunksLock.lock()
+                chunkTasks[index] = task
+                chunksLock.unlock()
+                task.resume()
                 _ = semaphore.wait(timeout: .now() + 30)
                 if statusCode == 206, let data = resultData, data.count == chunkLength {
                     chunksLock.lock()
@@ -118,7 +126,14 @@ func tryKernelIndexDownload(_ outPath: String) -> Bool {
             }
         }
     }
-    _ = group.wait(timeout: .now() + 180)
+    // 轮询各片已收字节数更新百分比进度（细粒度，不等整片完成）
+    let downloadDeadline = Date().addingTimeInterval(180)
+    while group.wait(timeout: .now() + 0.2) == .timedOut && Date() < downloadDeadline {
+        chunksLock.lock()
+        let received = chunkTasks.values.reduce(Int64(0)) { $0 + $1.countOfBytesReceived }
+        chunksLock.unlock()
+        Logger.setKernelDownloadProgress(min(Double(received) / Double(length), 0.99))
+    }
     session.invalidateAndCancel()
 
     guard chunks.allSatisfy({ $0 != nil }) else {
@@ -158,6 +173,13 @@ func tryKernelIndexDownload(_ outPath: String) -> Bool {
     }
     do {
         try kernel.write(to: URL(fileURLWithPath: outPath), options: .atomic)
+        downloadSucceeded = true
+        Logger.setKernelDownloadProgress(1)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+            if Logger.shared.kernelDownloadProgress == 1 {
+                Logger.setKernelDownloadProgress(nil)
+            }
+        }
         NSLog("[KernelIndex] 直连下载成功 (%.1f MB, %d 片, 耗时 %.1f 秒)", Double(kernel.count) / 1048576.0, chunkCount, Date().timeIntervalSince(startTime))
         return true
     } catch {
