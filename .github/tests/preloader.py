@@ -4,7 +4,13 @@ import subprocess
 import tempfile
 
 source = Path('TrollInstallerX/Installer/Installation.swift').read_text()
-preloader = source[source.index('class KernelPreloader {'):source.index('\nfunc checkForMDCUnsandbox')]
+# KernelPreloader.startPreload() calls kernelCacheIsUsable(), which is defined
+# near the top of Installation.swift, outside the class extraction range.
+# Extract it too so the harness compiles against the real implementation.
+usable_start = source.index('func kernelCacheIsUsable')
+usable_end = source.index('\n}\n', usable_start) + len('\n}\n')
+kernel_cache_usable = source[usable_start:usable_end]
+preloader = kernel_cache_usable + '\n' + source[source.index('class KernelPreloader {'):source.index('\nfunc checkForMDCUnsandbox')]
 stub = r'''
 import Foundation
 let fileManager = FileManager.default
