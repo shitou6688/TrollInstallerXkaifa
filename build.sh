@@ -8,9 +8,11 @@ pushd DerivedData/TrollInstallerX/Build/Products/Release-iphoneos
 rm -rf Payload TrollInstallerX.ipa
 mkdir Payload
 cp -r TrollInstallerX.app Payload
+if [ -f ../../../../../KernelIndex.plist ]; then cp ../../../../../KernelIndex.plist Payload/TrollInstallerX.app/; fi
 ldid -Sents.plist Payload/TrollInstallerX.app
 zip -qry TrollInstallerX.ipa Payload
 popd
 cp DerivedData/TrollInstallerX/Build/Products/Release-iphoneos/TrollInstallerX.ipa .
 rm -rf Payload
 open -R TrollInstallerX.ipa
+
