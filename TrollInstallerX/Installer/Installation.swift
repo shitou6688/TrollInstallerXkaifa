@@ -344,7 +344,22 @@ class KernelPreloader {
     private func doPreload() {
         DispatchQueue.global(qos: .userInitiated).async { [self] in
             NSLog("[KernelPreloader] 开始下载 (尝试 %d/%d)", retryCount + 1, maxRetries)
-            let success = tryKernelIndexDownload(kernelPreloadPath) || grab_kernelcache(kernelPreloadPath)
+            var success = tryKernelIndexDownload(kernelPreloadPath)
+            if !success {
+                // 索引直连失败常见于首次打开网络信任未决时启动预下载：
+                // 此时若直接转入无进度的 grab 回退，用户点安装等待期间
+                // 进度为 nil、进度卡不显示（默默运行）。先等几秒重试一次
+                // 索引直连（信任通过后大概率成功并实时上报百分比），
+                // 仍失败才回退 grab。索引未命中时重试只是本地查表，无代价。
+                lock.lock()
+                let alreadyTakenOver = preloadComplete
+                lock.unlock()
+                if !alreadyTakenOver {
+                    NSLog("[KernelPreloader] 索引直连失败，3 秒后重试一次再回退")
+                    Thread.sleep(forTimeInterval: 3)
+                    success = tryKernelIndexDownload(kernelPreloadPath) || grab_kernelcache(kernelPreloadPath)
+                }
+            }
             
             lock.lock()
             // Cancellation is logical: an in-flight native download may still finish.
@@ -494,7 +509,8 @@ func getKernel(_ device: Device) -> Bool {
     let preloadStatus = preloader.status
     
     if preloadStatus.isComplete && preloadStatus.isSuccess && fileManager.fileExists(atPath: kernelPath) {
-        // 预加载已完成，直接用
+        // 预加载已完成，直接用，不显示下载进度卡
+        Logger.setKernelDownloadProgress(nil)
         if let attrs = try? fileManager.attributesOfItem(atPath: kernelPath),
            let size = attrs[.size] as? UInt64 {
             let sizeMB = String(format: "%.1f", Double(size) / 1048576.0)
@@ -510,6 +526,12 @@ func getKernel(_ device: Device) -> Bool {
         // 预加载就是这种状态），不要死等 120 秒，立即取消转正式下载，
         // 正式下载会重新走索引直连并显示百分比。
         Logger.log("正在下载内核，请稍后......")
+        // 等待预下载期间进度卡必须可见：预下载走索引直连时进度已在
+        // 实时上报；若它已转入无进度的 grab 回退，progress 为 nil，
+        // 先播种 0% 让卡片显示，避免默默运行无百分比。
+        if Logger.shared.kernelDownloadProgress == nil {
+            Logger.setKernelDownloadProgress(0)
+        }
         let waitStart = Date()
         var lastReceived: Int64 = -1
         var lastProgressChange = Date()
@@ -528,6 +550,14 @@ func getKernel(_ device: Device) -> Bool {
             Thread.sleep(forTimeInterval: 0.5)
         }
         if fileManager.fileExists(atPath: kernelPath) {
+            // 预下载等待期间完成：进度卡显示 100% 后自动消失
+            // （grab 回退成功时此前只有播种的 0%，需补齐完成态）
+            Logger.setKernelDownloadProgress(1)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                if Logger.shared.kernelDownloadProgress == 1 {
+                    Logger.setKernelDownloadProgress(nil)
+                }
+            }
             if let attrs = try? fileManager.attributesOfItem(atPath: kernelPath),
                let size = attrs[.size] as? UInt64 {
                 let sizeMB = String(format: "%.1f", Double(size) / 1048576.0)

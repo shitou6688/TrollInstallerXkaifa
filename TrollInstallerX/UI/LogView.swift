@@ -21,6 +21,14 @@ struct LogView: View {
     var body: some View {
         GeometryReader { geometry in
             ZStack {
+            VStack(spacing: 8) {
+            // 进度卡固定在日志区顶部，不随日志滚动隐藏：
+            // 点安装等待预下载时也能一直看到百分比。
+            if let progress = logger.kernelDownloadProgress {
+                KernelDownloadCard(progress: progress, detail: logger.kernelDownloadDetail)
+                    .padding(.horizontal, 6)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+            }
             ScrollViewReader { proxy in
                 ScrollView {
                     if verbose {
@@ -43,12 +51,6 @@ struct LogView: View {
                     } else {
                         VStack(alignment: .leading, spacing: 0) {
                             Spacer()
-                            if let progress = logger.kernelDownloadProgress {
-                                KernelDownloadCard(progress: progress, detail: logger.kernelDownloadDetail)
-                                    .padding(.horizontal, 6)
-                                    .padding(.bottom, 8)
-                                    .transition(.move(edge: .bottom).combined(with: .opacity))
-                            }
                             ForEach(Array(logger.logItems.enumerated()), id: \.element.id) { index, log in
                                 StepCardView(
                                     index: index,
@@ -103,6 +105,8 @@ struct LogView: View {
                     }
                 }
             }
+            }
+            .animation(.spring(response: 0.4, dampingFraction: 0.8), value: logger.kernelDownloadProgress == nil)
             .contextMenu {
                 Button {
                     UIPasteboard.general.string = verbose ? stdoutString : Logger.shared.logString
