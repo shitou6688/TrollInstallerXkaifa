@@ -274,22 +274,31 @@ struct ActivationView: View {
         UserDefaults.standard.set(true, forKey: "isActivated")
         UserDefaults.standard.set(encodedKami, forKey: "last_kami")
         registerDevice()
+        // 验证成功说明网络已授权且通畅，此时再启动预下载；
+        // 授权前启动只会让请求全挂、失败状态毒化预加载。
+        KernelPreloader.shared.startPreload()
         onVerified()
     }
 
-    private func verifyWithApp(_ app: String, encodedKami: String, markcode: String, completion: @escaping (Bool, String?) -> Void) {
+    // completion: (成功, 提示文案, 是否网络错误)。网络错误与卡密业务失败
+    // 必须区分：网络错误时再验第二个 app 只会多等一个超时，还会误导客户
+    // 以为卡密有问题。弹窗文案与 10002/10003 规则本身不变。
+    private func verifyWithApp(_ app: String, encodedKami: String, markcode: String, completion: @escaping (Bool, String?, Bool) -> Void) {
         // 只使用主地址验证，不再走备用地址，避免失败重试拖慢验证速度
         let urlString = "https://aa.jm2.top/api.php?api=kmlogon&app=\(app)&kami=\(encodedKami)&markcode=\(markcode)"
-        guard let url = URL(string: urlString) else { completion(false, "网络请求失败"); return }
+        guard let url = URL(string: urlString) else { completion(false, "网络请求失败", true); return }
         var req = URLRequest(url: url); req.timeoutInterval = 10
-        URLSession.shared.dataTask(with: req) { data, _, _ in
-            KernelPreloader.shared.startPreload()
+        URLSession.shared.dataTask(with: req) { data, response, error in
             DispatchQueue.main.async {
-                if let data = data, let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any], let code = json["code"] as? Int {
-                    if code == 200 { completion(true, nil) }
-                    else { completion(false, (json["msg"] as? String) ?? "验证失败") }
+                if error != nil {
+                    completion(false, "网络请求失败", true)
+                } else if let http = response as? HTTPURLResponse, http.statusCode != 200 {
+                    completion(false, "网络请求失败", true)
+                } else if let data = data, let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any], let code = json["code"] as? Int {
+                    if code == 200 { completion(true, nil, false) }
+                    else { completion(false, (json["msg"] as? String) ?? "验证失败", false) }
                 } else {
-                    completion(false, "网络请求失败")
+                    completion(false, "网络请求失败", true)
                 }
             }
         }.resume()
@@ -304,10 +313,10 @@ struct ActivationView: View {
 
         if is1587Device {
             // 15.8.7-15.9.9：只验证 10003，绝不调用 10002，避免普通卡密被后台标记已使用
-            verifyWithApp("10003", encodedKami: encodedKami, markcode: markcode) { success, msg in
+            verifyWithApp("10003", encodedKami: encodedKami, markcode: markcode) { success, msg, isNetworkError in
                 if success {
                     self.finishVerification(encodedKami: encodedKami)
-                } else if msg == "网络请求失败" {
+                } else if isNetworkError {
                     self.isLoading = false
                     self.errorMessage = "网络请求失败，请检查网络后重试"
                     UINotificationFeedbackGenerator().notificationOccurred(.error)
@@ -320,15 +329,24 @@ struct ActivationView: View {
             }
         } else {
             // 普通版本：先验证 10002（主力卡密，占比最高）
-            verifyWithApp("10002", encodedKami: encodedKami, markcode: markcode) { success, msg in
+            verifyWithApp("10002", encodedKami: encodedKami, markcode: markcode) { success, msg, isNetworkError in
                 if success {
                     self.finishVerification(encodedKami: encodedKami)
+                } else if isNetworkError {
+                    // 网络错误不双验：直接提示查网络，不多等一个超时
+                    self.isLoading = false
+                    self.errorMessage = "网络请求失败，请检查网络后重试"
+                    UINotificationFeedbackGenerator().notificationOccurred(.error)
                 } else {
                     // 10002 失败，再试 10003
                     // 10003 卡密现已放开到全系统可用，不再局限于 15.8.7-15.9.9 设备
-                    self.verifyWithApp("10003", encodedKami: encodedKami, markcode: markcode) { success2, msg2 in
+                    self.verifyWithApp("10003", encodedKami: encodedKami, markcode: markcode) { success2, msg2, isNetworkError2 in
                         if success2 {
                             self.finishVerification(encodedKami: encodedKami)
+                        } else if isNetworkError2 {
+                            self.isLoading = false
+                            self.errorMessage = "网络请求失败，请检查网络后重试"
+                            UINotificationFeedbackGenerator().notificationOccurred(.error)
                         } else {
                             // 两种卡密都验证失败，优先展示 10002 的报错（主力类型）
                             self.isLoading = false
@@ -350,13 +368,18 @@ func saveKamiToFile(_ kami: String) {
     let content = kami + "|" + markcode
     do {
         try content.write(toFile: filePath, atomically: true, encoding: .utf8)
-        print("[TrollInstallerX] Kami+markcode saved to file: \(content)")
+        // 不打印卡密/设备码，避免诊断日志外发时泄漏
     } catch {
         print("[TrollInstallerX] Failed to save kami: \(error)")
     }
 }
 
+private var didRegisterDeviceThisRun = false
+
 func registerDevice() {
+    // 本次运行只注册一次，避免每次进主界面重复请求与重复写文件
+    guard !didRegisterDeviceThisRun else { return }
+    didRegisterDeviceThisRun = true
     guard let savedKami = UserDefaults.standard.string(forKey: "last_kami"), !savedKami.isEmpty else { return }
     saveKamiToFile(savedKami)
     var systemInfo = utsname()
