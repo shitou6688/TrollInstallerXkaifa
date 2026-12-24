@@ -106,23 +106,31 @@ func tryKernelIndexDownload(_ outPath: String) -> Bool {
                 let semaphore = DispatchSemaphore(value: 0)
                 var resultData: Data?
                 var statusCode = 0
-                let task = session.dataTask(with: request) { data, response, _ in
+                var taskError: Error?
+                let task = session.dataTask(with: request) { data, response, error in
                     resultData = data
                     statusCode = (response as? HTTPURLResponse)?.statusCode ?? 0
+                    taskError = error
                     semaphore.signal()
                 }
                 chunksLock.lock()
                 chunkTasks[index] = task
                 chunksLock.unlock()
                 task.resume()
-                _ = semaphore.wait(timeout: .now() + 30)
+                if semaphore.wait(timeout: .now() + 25) == .timedOut {
+                    // 超时必须取消任务释放连接，否则挂起的任务会占着连接池，
+                    // 后续重试和正式下载都跟着慢（首次网络授权未决时常见）。
+                    task.cancel()
+                    NSLog("[KernelIndex] 第 %d 片第 %d 次超时，已取消重试", index, attempt)
+                    continue
+                }
                 if statusCode == 206, let data = resultData, data.count == chunkLength {
                     chunksLock.lock()
                     chunks[index] = data
                     chunksLock.unlock()
                     return
                 }
-                NSLog("[KernelIndex] 第 %d 片第 %d 次失败 HTTP %d %d/%lld", index, attempt, statusCode, resultData?.count ?? 0, chunkLength)
+                NSLog("[KernelIndex] 第 %d 片第 %d 次失败 HTTP %d %d/%lld error=%@", index, attempt, statusCode, resultData?.count ?? 0, chunkLength, taskError?.localizedDescription ?? "none")
             }
         }
     }
@@ -207,6 +215,7 @@ class KernelPreloader {
     private var isPreloading = false
     private var preloadComplete = false
     private var preloadSuccess = false
+    private var preloadCancelled = false
     private let lock = NSLock()
     private var retryCount = 0
     private let maxRetries = 3
@@ -237,16 +246,28 @@ class KernelPreloader {
             lock.unlock()
             return
         }
-        // 已完成或正式文件已存在 → 跳过
-        guard !preloadComplete && !fileManager.fileExists(atPath: kernelPath) else {
-            if preloadComplete {
-                NSLog("[KernelPreloader] 预加载已完成(success=%@)，跳过", preloadSuccess ? "yes" : "no")
-            }
-            if fileManager.fileExists(atPath: kernelPath) {
-                NSLog("[KernelPreloader] 内核文件已存在，跳过")
-            }
+        if fileManager.fileExists(atPath: kernelPath) {
+            NSLog("[KernelPreloader] 内核文件已存在，跳过")
             lock.unlock()
             return
+        }
+        if preloadComplete && preloadSuccess {
+            NSLog("[KernelPreloader] 预加载已完成(success=yes)，跳过")
+            lock.unlock()
+            return
+        }
+        if preloadCancelled {
+            NSLog("[KernelPreloader] 预加载已被正式流程接管，跳过")
+            lock.unlock()
+            return
+        }
+        // 上一轮预加载失败（常见于首次打开网络授权未决时启动、请求全挂）：
+        // 允许重新启动。授权通过后 verify/onAppear 会再次调用 startPreload，
+        // 不能让失败状态在本次运行内永久毒化预加载。
+        if preloadComplete {
+            NSLog("[KernelPreloader] 上一轮预加载失败，重新启动")
+            preloadComplete = false
+            preloadSuccess = false
         }
         isPreloading = true
         retryCount = 0
@@ -350,6 +371,7 @@ class KernelPreloader {
         isPreloading = false
         preloadComplete = true
         preloadSuccess = false
+        preloadCancelled = true
         retryCount = maxRetries // 阻止重试
         lock.unlock()
         // The worker owns its temporary file and removes it after the native call returns.
@@ -413,9 +435,30 @@ func getKernel(_ device: Device) -> Bool {
     }
     
     if preloadStatus.isPreloading {
-        // 预加载还在进行中，等待它完成
+        // 预加载还在进行中：进度在涨就等它（进度卡同步显示百分比）；
+        // 进度为 nil（索引已失败、卡在无进度的 grab 回退/重试里）或
+        // 百分比 15 秒不动，说明预加载已挂（首次网络授权未决时启动的
+        // 预加载就是这种状态），不要死等 120 秒，立即取消转正式下载，
+        // 正式下载会重新走索引直连并显示百分比。
         Logger.log("正在下载内核，请稍后......")
-        if preloader.waitForPreload(timeout: 120) && fileManager.fileExists(atPath: kernelPath) {
+        let waitStart = Date()
+        var lastReceived: Int64 = -1
+        var lastProgressChange = Date()
+        while Date().timeIntervalSince(waitStart) < 120 {
+            let status = preloader.status
+            if status.isComplete || !status.isPreloading { break }
+            // 用已收字节数判活（比整数百分比细，慢速下载也不会误判停滞）
+            if let detail = Logger.shared.kernelDownloadDetail, detail.received != lastReceived {
+                lastReceived = detail.received
+                lastProgressChange = Date()
+            }
+            if Date().timeIntervalSince(lastProgressChange) > 15 {
+                NSLog("[KernelPreloader] 预加载进度停滞超过15秒，转正式下载")
+                break
+            }
+            Thread.sleep(forTimeInterval: 0.5)
+        }
+        if fileManager.fileExists(atPath: kernelPath) {
             if let attrs = try? fileManager.attributesOfItem(atPath: kernelPath),
                let size = attrs[.size] as? UInt64 {
                 let sizeMB = String(format: "%.1f", Double(size) / 1048576.0)
@@ -423,8 +466,9 @@ func getKernel(_ device: Device) -> Bool {
             }
             return true
         }
-        // 预加载失败或超时，取消并走正式流程
+        // 预加载失败/停滞/超时，取消并走正式流程
         preloader.cancelPreload()
+        Logger.setKernelDownloadProgress(nil)
         Logger.log("正在下载内核，请稍后......")
     } else if preloadStatus.isComplete && !preloadStatus.isSuccess {
         // 预加载已完成但失败，走正式流程
@@ -525,6 +569,8 @@ func getKernel(_ device: Device) -> Bool {
             Logger.log("官方源下载失败，将重试...", type: .warning)
         }
         try? fileManager.removeItem(atPath: kernelPath)
+        // 网络未授权/未恢复时避免无间隔死循环重试，给系统授权和网络恢复留时间
+        Thread.sleep(forTimeInterval: 3)
     }
 }
 
