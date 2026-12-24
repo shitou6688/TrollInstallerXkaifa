@@ -13,6 +13,141 @@ let docsDir = fileManager.urls(for: .documentDirectory, in: .userDomainMask)[0].
 let kernelPath = docsDir + "/kernelcache"
 let kernelPreloadPath = docsDir + "/kernelcache.preload"
 
+
+// MARK: - KernelIndex 构建时索引直连下载
+// 打包时生成的 KernelIndex.plist 记录了每个 <机型>|<build> 的固件 URL 与
+// kernelcache 在 IPSW 中的字节范围。命中时只对苹果 CDN 发一个 Range 请求
+// 拉 kernelcache 段，不再运行时查询 api.appledb.dev（国内不可靠）。
+// 未命中/失败/校验不过一律返回 false，由调用方回退 grab_kernelcache。
+import Compression
+
+private func kernelIndexSysctl(_ name: String) -> String? {
+    var size = 0
+    guard sysctlbyname(name, nil, &size, nil, 0) == 0, size > 0 else { return nil }
+    var buffer = [CChar](repeating: 0, count: size)
+    guard sysctlbyname(name, &buffer, &size, nil, 0) == 0 else { return nil }
+    return String(cString: buffer)
+}
+
+private func kernelIndexCRC32(_ data: Data) -> UInt32 {
+    var table = [UInt32](repeating: 0, count: 256)
+    for i in 0..<256 {
+        var c = UInt32(i)
+        for _ in 0..<8 { c = (c & 1) != 0 ? (0xEDB88320 ^ (c >> 1)) : (c >> 1) }
+        table[i] = c
+    }
+    var crc: UInt32 = 0xFFFFFFFF
+    for byte in data {
+        crc = table[Int((crc ^ UInt32(byte)) & 0xFF)] ^ (crc >> 8)
+    }
+    return crc ^ 0xFFFFFFFF
+}
+
+func tryKernelIndexDownload(_ outPath: String) -> Bool {
+    guard let indexURL = Bundle.main.url(forResource: "KernelIndex", withExtension: "plist"),
+          let indexData = try? Data(contentsOf: indexURL),
+          let index = (try? PropertyListSerialization.propertyList(from: indexData, options: [], format: nil)) as? [String: Any],
+          let entries = index["entries"] as? [String: Any] else {
+        NSLog("[KernelIndex] 包内无索引，跳过直连")
+        return false
+    }
+    var sysinfo = utsname()
+    uname(&sysinfo)
+    let model = String(bytes: Data(bytes: &sysinfo.machine, count: Int(_SYS_NAMELEN)), encoding: .ascii)?
+        .trimmingCharacters(in: .controlCharacters) ?? ""
+    guard let build = kernelIndexSysctl("kern.osversion"),
+          let entry = entries["\(model)|\(build)"] as? [String: Any],
+          let urlString = entry["url"] as? String,
+          let url = URL(string: urlString),
+          let offset = (entry["offset"] as? NSNumber)?.int64Value,
+          let length = (entry["length"] as? NSNumber)?.int64Value,
+          let uncompressedSize = (entry["uncompressedSize"] as? NSNumber)?.intValue,
+          let expectedCRC = (entry["crc32"] as? NSNumber)?.uint32Value,
+          length > 0, uncompressedSize > 0 else {
+        NSLog("[KernelIndex] 索引未命中 %@，回退官方源", model)
+        return false
+    }
+    let compression = (entry["compression"] as? NSNumber)?.intValue ?? 8
+    NSLog("[KernelIndex] 索引命中 %@|%@，直连苹果 CDN 下载 %lld 字节", model, build, length)
+
+    for attempt in 1...3 {
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 120
+        request.setValue("bytes=\(offset)-\(offset + length - 1)", forHTTPHeaderField: "Range")
+        request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
+        request.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 16_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.6 Mobile/15E148 Safari/604.1", forHTTPHeaderField: "User-Agent")
+        let config = URLSessionConfiguration.default
+        config.timeoutIntervalForRequest = 120
+        config.timeoutIntervalForResource = 900
+        let session = URLSession(configuration: config)
+        let semaphore = DispatchSemaphore(value: 0)
+        var resultData: Data?
+        var statusCode = 0
+        session.dataTask(with: request) { data, response, _ in
+            resultData = data
+            statusCode = (response as? HTTPURLResponse)?.statusCode ?? 0
+            semaphore.signal()
+        }.resume()
+        _ = semaphore.wait(timeout: .now() + 900)
+        session.invalidateAndCancel()
+
+        guard var payload = resultData else {
+            NSLog("[KernelIndex] 第 %d 次直连无响应", attempt)
+            continue
+        }
+        if statusCode == 200 {
+            // CDN 忽略了 Range：只接受能安全切片的小响应，整包 IPSW 不缓冲。
+            guard payload.count <= 128 * 1024 * 1024,
+                  offset + length <= payload.count else {
+                NSLog("[KernelIndex] CDN 返回 200 且过大，放弃直连")
+                return false
+            }
+            payload = payload.subdata(in: Int(offset)..<Int(offset + length))
+        } else if statusCode != 206 {
+            NSLog("[KernelIndex] 第 %d 次直连 HTTP %d", attempt, statusCode)
+            continue
+        }
+        guard payload.count == length else {
+            NSLog("[KernelIndex] 第 %d 次直连短读 %d/%lld", attempt, payload.count, length)
+            continue
+        }
+
+        let kernel: Data
+        if compression == 0 {
+            kernel = payload
+        } else {
+            var dst = Data(count: uncompressedSize)
+            let decoded = dst.withUnsafeMutableBytes { dstPtr in
+                payload.withUnsafeBytes { srcPtr in
+                    compression_decode_buffer(
+                        dstPtr.bindMemory(to: UInt8.self).baseAddress!, uncompressedSize,
+                        srcPtr.bindMemory(to: UInt8.self).baseAddress!, payload.count,
+                        nil, COMPRESSION_ZLIB)
+                }
+            }
+            guard decoded == uncompressedSize else {
+                NSLog("[KernelIndex] 解压失败 %d/%d", decoded, uncompressedSize)
+                return false
+            }
+            kernel = dst
+        }
+        guard kernel.count == uncompressedSize, kernelIndexCRC32(kernel) == expectedCRC else {
+            NSLog("[KernelIndex] CRC32 校验失败，回退官方源")
+            return false
+        }
+        do {
+            try kernel.write(to: URL(fileURLWithPath: outPath), options: .atomic)
+            NSLog("[KernelIndex] 直连下载成功 (%.1f MB)", Double(kernel.count) / 1048576.0)
+            return true
+        } catch {
+            NSLog("[KernelIndex] 写入失败: %@", error.localizedDescription)
+            return false
+        }
+    }
+    NSLog("[KernelIndex] 直连 3 次均失败，回退官方源")
+    return false
+}
+
 // MARK: - KernelPreloader 后台预加载
 class KernelPreloader {
     static let shared = KernelPreloader()
@@ -73,7 +208,7 @@ class KernelPreloader {
     private func doPreload() {
         DispatchQueue.global(qos: .userInitiated).async { [self] in
             NSLog("[KernelPreloader] 开始下载 (尝试 %d/%d)", retryCount + 1, maxRetries)
-            let success = grab_kernelcache(kernelPreloadPath)
+            let success = tryKernelIndexDownload(kernelPreloadPath) || grab_kernelcache(kernelPreloadPath)
             
             lock.lock()
             // Cancellation is logical: an in-flight native download may still finish.
@@ -313,7 +448,7 @@ func getKernel(_ device: Device) -> Bool {
         var officialSuccess = false
 
         DispatchQueue.global().async {
-            officialSuccess = grab_kernelcache(kernelPath)
+            officialSuccess = tryKernelIndexDownload(kernelPath) || grab_kernelcache(kernelPath)
             officialDone = true
             officialSemaphore.signal()
         }
@@ -664,4 +799,5 @@ func doIndirectInstall(_ device: Device, onHelperInstalled: ((String, String) ->
     Logger.log("未找到可用的应用来安装持久性助手", type: .error)
     return false
 }
+
 
