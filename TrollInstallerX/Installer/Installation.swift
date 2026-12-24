@@ -13,6 +13,17 @@ let docsDir = fileManager.urls(for: .documentDirectory, in: .userDomainMask)[0].
 let kernelPath = docsDir + "/kernelcache"
 let kernelPreloadPath = docsDir + "/kernelcache.preload"
 
+/// 已下载 kernelcache 是否可直接复用：文件存在且大小合理。
+/// 完整 kernelcache 解压后至少十几 MB；过小说明是残缺/损坏文件，
+/// 不能拿去用（会让后续漏洞初始化失败），应删掉重新下载。
+/// 不做全文件 CRC：每次安装读几十 MB 算校验耗时，且索引直连与
+/// grab 回退写文件都是原子写，大小合理基本可信。
+func kernelCacheIsUsable(_ path: String) -> Bool {
+    guard let attrs = try? fileManager.attributesOfItem(atPath: path),
+          let size = attrs[.size] as? UInt64 else { return false }
+    return size >= 8 * 1024 * 1024
+}
+
 
 // MARK: - KernelIndex 构建时索引直连下载
 // 打包时生成的 KernelIndex.plist 记录了每个 <机型>|<build> 的固件 URL 与
@@ -82,15 +93,17 @@ func tryKernelIndexDownload(_ outPath: String) -> Bool {
     NSLog("[KernelIndex] 分片并发下载：%d 片，每片约 %lld 字节", chunkCount, actualChunkSize)
 
     let config = URLSessionConfiguration.default
-    config.timeoutIntervalForRequest = 20
-    config.timeoutIntervalForResource = 180
+    config.timeoutIntervalForRequest = 60
+    config.timeoutIntervalForResource = 240
     config.httpMaximumConnectionsPerHost = 16
     let session = URLSession(configuration: config)
 
     var chunks = [Data?](repeating: nil, count: chunkCount)
     var chunkTasks = [Int: URLSessionDataTask]()
+    var hedgedChunks = Set<Int>()
     let chunksLock = NSLock()
     let group = DispatchGroup()
+    let downloadDeadline = Date().addingTimeInterval(210)
     for index in 0..<chunkCount {
         let chunkStart = offset + Int64(index) * actualChunkSize
         let chunkLength = min(actualChunkSize, offset + length - chunkStart)
@@ -98,41 +111,111 @@ func tryKernelIndexDownload(_ outPath: String) -> Bool {
         DispatchQueue.global(qos: .userInitiated).async {
             defer { group.leave() }
             for attempt in 1...3 {
+                // 竞速补发已把本片下完，或整体已超时：不再发新请求。
+                // 超时后 session 会被 invalidate，在已失效 session 上建任务不安全。
+                chunksLock.lock()
+                let alreadyFilled = chunks[index] != nil
+                chunksLock.unlock()
+                if alreadyFilled || Date() >= downloadDeadline { return }
                 var request = URLRequest(url: url)
-                request.timeoutInterval = 20
+                request.timeoutInterval = 60
                 request.setValue("bytes=\(chunkStart)-\(chunkStart + chunkLength - 1)", forHTTPHeaderField: "Range")
                 request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
                 request.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 16_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.6 Mobile/15E148 Safari/604.1", forHTTPHeaderField: "User-Agent")
                 let semaphore = DispatchSemaphore(value: 0)
                 var resultData: Data?
                 var statusCode = 0
-                let task = session.dataTask(with: request) { data, response, _ in
+                var taskError: Error?
+                let task = session.dataTask(with: request) { data, response, error in
                     resultData = data
                     statusCode = (response as? HTTPURLResponse)?.statusCode ?? 0
+                    taskError = error
                     semaphore.signal()
                 }
                 chunksLock.lock()
                 chunkTasks[index] = task
                 chunksLock.unlock()
                 task.resume()
-                _ = semaphore.wait(timeout: .now() + 30)
+                if semaphore.wait(timeout: .now() + 60) == .timedOut {
+                    // 单片最多等 60 秒（慢网给足时间，竞速补发会先兜底）；
+                    // 超时必须取消任务释放连接，否则挂起的任务会占着连接池，
+                    // 后续重试和正式下载都跟着慢（首次网络授权未决时常见）。
+                    task.cancel()
+                    NSLog("[KernelIndex] 第 %d 片第 %d 次超时，已取消重试", index, attempt)
+                    continue
+                }
                 if statusCode == 206, let data = resultData, data.count == chunkLength {
                     chunksLock.lock()
                     chunks[index] = data
                     chunksLock.unlock()
                     return
                 }
-                NSLog("[KernelIndex] 第 %d 片第 %d 次失败 HTTP %d %d/%lld", index, attempt, statusCode, resultData?.count ?? 0, chunkLength)
+                NSLog("[KernelIndex] 第 %d 片第 %d 次失败 HTTP %d %d/%lld error=%@", index, attempt, statusCode, resultData?.count ?? 0, chunkLength, taskError?.localizedDescription ?? "none")
             }
         }
     }
     // 轮询各片已收字节数更新百分比进度（细粒度，不等整片完成）
-    let downloadDeadline = Date().addingTimeInterval(180)
+    var lastSampleTime = Date()
+    var lastSampleBytes: Int64 = 0
+    var smoothedSpeed: Double = 0
     while group.wait(timeout: .now() + 0.2) == .timedOut && Date() < downloadDeadline {
         chunksLock.lock()
         let received = chunkTasks.values.reduce(Int64(0)) { $0 + $1.countOfBytesReceived }
         chunksLock.unlock()
+        let now = Date()
+        let dt = now.timeIntervalSince(lastSampleTime)
+        if dt >= 0.5 {
+            let instant = Double(max(received - lastSampleBytes, 0)) / dt
+            smoothedSpeed = smoothedSpeed == 0 ? instant : smoothedSpeed * 0.6 + instant * 0.4
+            lastSampleTime = now
+            lastSampleBytes = received
+        }
         Logger.setKernelDownloadProgress(min(Double(received) / Double(length), 0.99))
+        Logger.setKernelDownloadDetail(received: min(received, length), total: length, speed: smoothedSpeed)
+        // 慢分片竞速补发：过半分片已完成、某片却还没下到一半，
+        // 说明它碰上了慢节点。并行补发同一 Range 请求，谁先完成用谁，
+        // 取消慢的那个。每片最多补发一次、总共最多补发 2 片，避免浪费带宽。
+        if Date().timeIntervalSince(startTime) > 12 {
+            chunksLock.lock()
+            let completedCount = chunks.filter { $0 != nil }.count
+            var hedgeTargets: [Int] = []
+            if completedCount >= max(1, chunkCount / 2) && hedgedChunks.count < 2 {
+                for index in 0..<chunkCount where chunks[index] == nil && !hedgedChunks.contains(index) {
+                    let thisChunkLength = min(actualChunkSize, offset + length - (offset + Int64(index) * actualChunkSize))
+                    let got = chunkTasks[index]?.countOfBytesReceived ?? 0
+                    if got < thisChunkLength / 2 {
+                        hedgedChunks.insert(index)
+                        hedgeTargets.append(index)
+                        if hedgedChunks.count >= 2 { break }
+                    }
+                }
+            }
+            chunksLock.unlock()
+            for index in hedgeTargets {
+                let chunkStart = offset + Int64(index) * actualChunkSize
+                let chunkLength = min(actualChunkSize, offset + length - chunkStart)
+                NSLog("[KernelIndex] 第 %d 片明显落后，竞速补发", index)
+                var request = URLRequest(url: url)
+                request.timeoutInterval = 60
+                request.setValue("bytes=\(chunkStart)-\(chunkStart + chunkLength - 1)", forHTTPHeaderField: "Range")
+                request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
+                request.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 16_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.6 Mobile/15E148 Safari/604.1", forHTTPHeaderField: "User-Agent")
+                session.dataTask(with: request) { data, response, _ in
+                    let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+                    guard code == 206, let data = data, data.count == chunkLength else { return }
+                    chunksLock.lock()
+                    if chunks[index] == nil {
+                        chunks[index] = data
+                        let slowTask = chunkTasks[index]
+                        chunksLock.unlock()
+                        slowTask?.cancel()
+                        NSLog("[KernelIndex] 第 %d 片竞速补发胜出", index)
+                    } else {
+                        chunksLock.unlock()
+                    }
+                }.resume()
+            }
+        }
     }
     session.invalidateAndCancel()
 
@@ -195,6 +278,7 @@ class KernelPreloader {
     private var isPreloading = false
     private var preloadComplete = false
     private var preloadSuccess = false
+    private var preloadCancelled = false
     private let lock = NSLock()
     private var retryCount = 0
     private let maxRetries = 3
@@ -225,16 +309,28 @@ class KernelPreloader {
             lock.unlock()
             return
         }
-        // 已完成或正式文件已存在 → 跳过
-        guard !preloadComplete && !fileManager.fileExists(atPath: kernelPath) else {
-            if preloadComplete {
-                NSLog("[KernelPreloader] 预加载已完成(success=%@)，跳过", preloadSuccess ? "yes" : "no")
-            }
-            if fileManager.fileExists(atPath: kernelPath) {
-                NSLog("[KernelPreloader] 内核文件已存在，跳过")
-            }
+        if kernelCacheIsUsable(kernelPath) {
+            NSLog("[KernelPreloader] 内核文件已存在，跳过")
             lock.unlock()
             return
+        }
+        if preloadComplete && preloadSuccess {
+            NSLog("[KernelPreloader] 预加载已完成(success=yes)，跳过")
+            lock.unlock()
+            return
+        }
+        if preloadCancelled {
+            NSLog("[KernelPreloader] 预加载已被正式流程接管，跳过")
+            lock.unlock()
+            return
+        }
+        // 上一轮预加载失败（常见于首次打开网络授权未决时启动、请求全挂）：
+        // 允许重新启动。授权通过后 verify/onAppear 会再次调用 startPreload，
+        // 不能让失败状态在本次运行内永久毒化预加载。
+        if preloadComplete {
+            NSLog("[KernelPreloader] 上一轮预加载失败，重新启动")
+            preloadComplete = false
+            preloadSuccess = false
         }
         isPreloading = true
         retryCount = 0
@@ -338,6 +434,7 @@ class KernelPreloader {
         isPreloading = false
         preloadComplete = true
         preloadSuccess = false
+        preloadCancelled = true
         retryCount = maxRetries // 阻止重试
         lock.unlock()
         // The worker owns its temporary file and removes it after the native call returns.
@@ -350,10 +447,16 @@ func checkForMDCUnsandbox() -> Bool {
 
 func getKernel(_ device: Device) -> Bool {
     // 最优先：本地获取（MDC/Bundle），秒完成，不需要网络
-    if fileManager.fileExists(atPath: kernelPath) {
+    if kernelCacheIsUsable(kernelPath) {
         Logger.log("内核缓存已存在")
         KernelPreloader.shared.cancelPreload() // 停止无用的后台下载
         return true
+    }
+    if fileManager.fileExists(atPath: kernelPath) {
+        // 缓存文件残缺/损坏（大小不合理），删掉重新下载，
+        // 否则会拿坏文件去初始化漏洞、白白失败。
+        NSLog("[KernelCache] 缓存文件大小不合理，删除重新下载")
+        try? fileManager.removeItem(atPath: kernelPath)
     }
     
     if fileManager.fileExists(atPath: Bundle.main.path(forResource: "kernelcache", ofType: "") ?? "") {
@@ -401,9 +504,30 @@ func getKernel(_ device: Device) -> Bool {
     }
     
     if preloadStatus.isPreloading {
-        // 预加载还在进行中，等待它完成
+        // 预加载还在进行中：进度在涨就等它（进度卡同步显示百分比）；
+        // 进度为 nil（索引已失败、卡在无进度的 grab 回退/重试里）或
+        // 百分比 15 秒不动，说明预加载已挂（首次网络授权未决时启动的
+        // 预加载就是这种状态），不要死等 120 秒，立即取消转正式下载，
+        // 正式下载会重新走索引直连并显示百分比。
         Logger.log("正在下载内核，请稍后......")
-        if preloader.waitForPreload(timeout: 120) && fileManager.fileExists(atPath: kernelPath) {
+        let waitStart = Date()
+        var lastReceived: Int64 = -1
+        var lastProgressChange = Date()
+        while Date().timeIntervalSince(waitStart) < 120 {
+            let status = preloader.status
+            if status.isComplete || !status.isPreloading { break }
+            // 用已收字节数判活（比整数百分比细，慢速下载也不会误判停滞）
+            if let detail = Logger.shared.kernelDownloadDetail, detail.received != lastReceived {
+                lastReceived = detail.received
+                lastProgressChange = Date()
+            }
+            if Date().timeIntervalSince(lastProgressChange) > 15 {
+                NSLog("[KernelPreloader] 预加载进度停滞超过15秒，转正式下载")
+                break
+            }
+            Thread.sleep(forTimeInterval: 0.5)
+        }
+        if fileManager.fileExists(atPath: kernelPath) {
             if let attrs = try? fileManager.attributesOfItem(atPath: kernelPath),
                let size = attrs[.size] as? UInt64 {
                 let sizeMB = String(format: "%.1f", Double(size) / 1048576.0)
@@ -411,8 +535,9 @@ func getKernel(_ device: Device) -> Bool {
             }
             return true
         }
-        // 预加载失败或超时，取消并走正式流程
+        // 预加载失败/停滞/超时，取消并走正式流程
         preloader.cancelPreload()
+        Logger.setKernelDownloadProgress(nil)
         Logger.log("正在下载内核，请稍后......")
     } else if preloadStatus.isComplete && !preloadStatus.isSuccess {
         // 预加载已完成但失败，走正式流程
@@ -443,34 +568,20 @@ func getKernel(_ device: Device) -> Bool {
         }
     }
     
-    // 每1.5秒监控下载进度 + 检测卡死
+    // 文件大小监控只做日志，不再删文件判卡死：索引直连与 grab 回退
+    // 都是内存下载完后原子写文件，下载过程中文件大小不变是正常现象，
+    // 旧逻辑「3 秒不变删文件重试」会误删刚写好的完整内核、误报卡住。
+    // 真卡死由分片超时/预加载停滞判活/正式下载 300 秒超时处理。
     var lastReportedSize: UInt64 = 0
-    var lastSizeChangeTime = Date()
-    let estimatedTotalMB: Double = 25.0
     var progressTimer: DispatchSourceTimer?
     progressTimer = DispatchSource.makeTimerSource(queue: DispatchQueue.global())
     progressTimer?.schedule(deadline: .now() + 3, repeating: .seconds(2))
     progressTimer?.setEventHandler {
         if !kernelDownloaded {
-            if fileManager.fileExists(atPath: kernelPath) {
-                if let attrs = try? fileManager.attributesOfItem(atPath: kernelPath),
-                   let size = attrs[.size] as? UInt64, size > 0 {
-                    if size != lastReportedSize {
-                        // 文件在增长，更新进度
-                        lastReportedSize = size
-                        lastSizeChangeTime = Date()
-                        let sizeMB = Double(size) / 1048576.0
-                        let sizeStr = String(format: "%.1f", sizeMB)
-                        let percent = min(Int(sizeMB / estimatedTotalMB * 100), 99)
-                        Logger.log("📥 下载进度: \(percent)% (\(sizeStr) MB)")
-                    } else if Date().timeIntervalSince(lastSizeChangeTime) > 3.0 {
-                        // 文件超过3秒没变化，卡住了 → 删掉重新下载
-                        Logger.log("⚠️ 下载卡住，自动重试中...", type: .warning)
-                        try? fileManager.removeItem(atPath: kernelPath)
-                        lastReportedSize = 0
-                        lastSizeChangeTime = Date()
-                    }
-                }
+            if let attrs = try? fileManager.attributesOfItem(atPath: kernelPath),
+               let size = attrs[.size] as? UInt64, size > 0, size != lastReportedSize {
+                lastReportedSize = size
+                NSLog("[KernelDownload] 内核文件已写入 %.1f MB", Double(size) / 1048576.0)
             }
         } else {
             progressTimer?.cancel()
@@ -478,7 +589,9 @@ func getKernel(_ device: Device) -> Bool {
     }
     progressTimer?.resume()
     
+    var downloadAttempts = 0
     while true {
+        downloadAttempts += 1
         // 本地方式已在函数开头检查过，这里只处理网络下载
         
         // Apple 官方源 grab_kernelcache（300 秒超时）
@@ -507,12 +620,24 @@ func getKernel(_ device: Device) -> Bool {
             return true
         }
 
-        if !officialDone {
-            Logger.log("下载超时，请关机重启设备后再来点击安装！", type: .warning)
-        } else {
-            Logger.log("官方源下载失败，将重试...", type: .warning)
+        // 失败文案要让客户看见：正式下载期间日志被抑制，先临时解除。
+        Logger.shared.stopSuppressing()
+        if downloadAttempts >= 5 {
+            // 多次失败不再无限重试卡死界面，明确告诉客户查网络后手动重试。
+            Logger.log("内核下载失败，请检查网络：关闭 VPN，切换流量或 WiFi 后重新点击安装", type: .error)
+            progressTimer?.cancel()
+            Logger.setKernelDownloadProgress(nil)
+            return false
         }
+        if !officialDone {
+            Logger.log("下载超时，正在自动重试（\(downloadAttempts)/5）。如多次失败，请关闭 VPN、切换流量或 WiFi", type: .warning)
+        } else {
+            Logger.log("下载失败，正在自动重试（\(downloadAttempts)/5）。请检查网络，关闭 VPN 或切换流量/WiFi", type: .warning)
+        }
+        Logger.shared.startSuppressing()
         try? fileManager.removeItem(atPath: kernelPath)
+        // 网络未授权/未恢复时避免无间隔死循环重试，给系统授权和网络恢复留时间
+        Thread.sleep(forTimeInterval: 3)
     }
 }
 

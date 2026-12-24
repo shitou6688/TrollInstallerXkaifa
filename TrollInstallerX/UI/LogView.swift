@@ -44,19 +44,10 @@ struct LogView: View {
                         VStack(alignment: .leading, spacing: 0) {
                             Spacer()
                             if let progress = logger.kernelDownloadProgress {
-                                VStack(alignment: .leading, spacing: 8) {
-                                    Text("正在下载内核… \(Int(progress * 100))%")
-                                        .font(.system(size: 15, weight: .semibold, design: .rounded))
-                                        .foregroundColor(.white)
-                                    ProgressView(value: progress)
-                                        .progressViewStyle(LinearProgressViewStyle(tint: Color(red: 0.35, green: 0.60, blue: 0.95)))
-                                }
-                                .padding(.horizontal, 14)
-                                .padding(.vertical, 12)
-                                .background(RoundedRectangle(cornerRadius: 12).fill(Color.white.opacity(0.05)))
-                                .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.white.opacity(0.10), lineWidth: 1))
-                                .padding(.horizontal, 6)
-                                .padding(.bottom, 8)
+                                KernelDownloadCard(progress: progress, detail: logger.kernelDownloadDetail)
+                                    .padding(.horizontal, 6)
+                                    .padding(.bottom, 8)
+                                    .transition(.move(edge: .bottom).combined(with: .opacity))
                             }
                             ForEach(Array(logger.logItems.enumerated()), id: \.element.id) { index, log in
                                 StepCardView(
@@ -121,6 +112,93 @@ struct LogView: View {
             }
             }
         }
+    }
+}
+
+
+// MARK: - 内核下载进度卡片
+
+struct KernelDownloadCard: View {
+    let progress: Double
+    let detail: (received: Int64, total: Int64, speed: Double)?
+
+    private let accent = Color(red: 80.0 / 255, green: 231.0 / 255, blue: 246.0 / 255)
+    private let gradient = LinearGradient(
+        colors: [Color(red: 0.23, green: 0.51, blue: 0.96), Color(red: 80.0 / 255, green: 231.0 / 255, blue: 246.0 / 255)],
+        startPoint: .leading, endPoint: .trailing)
+
+    private func mb(_ bytes: Int64) -> String {
+        String(format: "%.1f", Double(bytes) / 1024 / 1024)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 12) {
+                ZStack {
+                    Circle().fill(gradient).frame(width: 38, height: 38)
+                        .shadow(color: Color(red: 0.23, green: 0.51, blue: 0.96).opacity(0.45), radius: 10, x: 0, y: 4)
+                    Image(systemName: "arrow.down")
+                        .font(.system(size: 16, weight: .bold))
+                        .foregroundColor(.white)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(progress >= 1 ? "内核下载完成" : "正在下载内核")
+                        .font(.system(size: 16, weight: .semibold, design: .rounded))
+                        .foregroundColor(.white)
+                    Text("请保持网络畅通，不要关闭应用")
+                        .font(.system(size: 12, weight: .regular, design: .rounded))
+                        .foregroundColor(.white.opacity(0.55))
+                }
+                Spacer()
+                Text("\(Int(progress * 100))%")
+                    .font(.system(size: 26, weight: .bold, design: .rounded))
+                    .foregroundColor(accent)
+                    .modifier(NumericTextTransition())
+            }
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Color.white.opacity(0.10))
+                    Capsule().fill(gradient)
+                        .frame(width: max(geo.size.width * progress, progress > 0 ? 8 : 0))
+                        .shadow(color: accent.opacity(0.55), radius: 6, x: 0, y: 0)
+                }
+            }
+            .frame(height: 8)
+            .animation(.easeOut(duration: 0.35), value: progress)
+            if let detail = detail, detail.total > 0 {
+                HStack {
+                    Text("\(mb(detail.received)) MB / \(mb(detail.total)) MB")
+                    Spacer()
+                    // 预计剩余时间：速度太低时估算不准，不显示假数字
+                    if progress < 1, detail.speed > 200 * 1024 {
+                        let remainSeconds = Double(detail.total - detail.received) / detail.speed
+                        if remainSeconds >= 1 && remainSeconds <= 600 {
+                            Text(remainSeconds < 60
+                                 ? "约剩 \(Int(remainSeconds.rounded())) 秒"
+                                 : "约剩 \(Int((remainSeconds / 60).rounded())) 分钟")
+                        }
+                    }
+                    if detail.speed > 0 && progress < 1 {
+                        Text(String(format: "%.1f MB/s", detail.speed / 1024 / 1024))
+                    }
+                }
+                .font(.system(size: 12, weight: .medium, design: .rounded))
+                .foregroundColor(.white.opacity(0.55))
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 14)
+        .background(
+            ZStack {
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(Color.white.opacity(0.06))
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(LinearGradient(colors: [Color.white.opacity(0.05), Color.clear],
+                                         startPoint: .top, endPoint: .center))
+            }
+        )
+        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
+            .stroke(Color.white.opacity(0.12), lineWidth: 1))
     }
 }
 
@@ -194,5 +272,16 @@ struct StepCardView: View {
                 .stroke(cardBorder, lineWidth: 1)
         )
         .padding(.bottom, isLast ? 0 : 8)
+    }
+}
+
+// contentTransition(.numericText()) 仅 iOS 16+ 可用，低版本降级为普通文本更新
+private struct NumericTextTransition: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 16.0, *) {
+            content.contentTransition(.numericText())
+        } else {
+            content
+        }
     }
 }

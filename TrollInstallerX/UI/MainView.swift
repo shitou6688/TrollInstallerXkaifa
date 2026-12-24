@@ -274,6 +274,9 @@ struct ActivationView: View {
         UserDefaults.standard.set(true, forKey: "isActivated")
         UserDefaults.standard.set(encodedKami, forKey: "last_kami")
         registerDevice()
+        // 验证成功说明网络已授权且通畅，此时再启动预下载；
+        // 授权前启动只会让请求全挂、失败状态毒化预加载。
+        KernelPreloader.shared.startPreload()
         onVerified()
     }
 
@@ -283,7 +286,6 @@ struct ActivationView: View {
         guard let url = URL(string: urlString) else { completion(false, "网络请求失败"); return }
         var req = URLRequest(url: url); req.timeoutInterval = 10
         URLSession.shared.dataTask(with: req) { data, _, _ in
-            KernelPreloader.shared.startPreload()
             DispatchQueue.main.async {
                 if let data = data, let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any], let code = json["code"] as? Int {
                     if code == 200 { completion(true, nil) }

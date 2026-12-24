@@ -53,6 +53,8 @@ class Logger: ObservableObject {
     @Published var logItems: [LogItem] = [LogItem]()
     /// 内核下载进度 0...1，nil = 不显示（未下载或回退官方源进度不可知）
     @Published var kernelDownloadProgress: Double? = nil
+    /// 已下载/总字节与速度（字节/秒），供进度卡显示
+    @Published var kernelDownloadDetail: (received: Int64, total: Int64, speed: Double)? = nil
     
     static var shared = Logger()
     
@@ -81,6 +83,12 @@ class Logger: ObservableObject {
     }
 
     /// 更新内核下载进度。不受 suppressing 影响，正式下载抑制日志时也能显示。
+    static func setKernelDownloadDetail(received: Int64, total: Int64, speed: Double) {
+        DispatchQueue.main.async {
+            shared.kernelDownloadDetail = (received, total, speed)
+        }
+    }
+
     static func setKernelDownloadProgress(_ progress: Double?) {
         DispatchQueue.main.async {
             if let progress = progress {
@@ -93,6 +101,7 @@ class Logger: ObservableObject {
                 shared.kernelDownloadProgress = clamped
             } else {
                 shared.kernelDownloadProgress = nil
+                shared.kernelDownloadDetail = nil
             }
         }
     }
