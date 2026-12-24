@@ -153,7 +153,7 @@ struct KernelDownloadCard: View {
                 Text("\(Int(progress * 100))%")
                     .font(.system(size: 26, weight: .bold, design: .rounded))
                     .foregroundColor(accent)
-                    .contentTransition(.numericText())
+                    .modifier(NumericTextTransition())
             }
             GeometryReader { geo in
                 ZStack(alignment: .leading) {
@@ -263,5 +263,16 @@ struct StepCardView: View {
                 .stroke(cardBorder, lineWidth: 1)
         )
         .padding(.bottom, isLast ? 0 : 8)
+    }
+}
+
+// contentTransition(.numericText()) 仅 iOS 16+ 可用，低版本降级为普通文本更新
+private struct NumericTextTransition: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 16.0, *) {
+            content.contentTransition(.numericText())
+        } else {
+            content
+        }
     }
 }
