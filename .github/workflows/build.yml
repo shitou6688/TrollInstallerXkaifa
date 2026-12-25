@@ -63,13 +63,13 @@ jobs:
         id: kiweek
         run: echo "week=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
     
-    - name: Cache kernel index
-      uses: actions/cache@v4
-      with:
-        path: KernelIndex.plist
-        key: kernel-index-${{ hashFiles('.github/scripts/kernel_index.py') }}-${{ steps.kiweek.outputs.week }}
+      - name: Cache kernel index
+        uses: actions/cache@v4
+        with:
+          path: KernelIndex.plist
+          key: kernel-index-${{ hashFiles('.github/scripts/kernel_index.py') }}-${{ steps.kiweek.outputs.week }}
 
-        - name: Build ipa
+      - name: Build ipa
         run: |
           chmod +x ./build.sh
           ./build.sh
