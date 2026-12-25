@@ -274,9 +274,7 @@ struct ActivationView: View {
         UserDefaults.standard.set(true, forKey: "isActivated")
         UserDefaults.standard.set(encodedKami, forKey: "last_kami")
         registerDevice()
-        // 验证成功说明网络已授权且通畅，此时再启动预下载；
-        // 授权前启动只会让请求全挂、失败状态毒化预加载。
-        KernelPreloader.shared.startPreload()
+        // 预下载由 MainView 按已激活/MDC 已处理/非 pending 门控启动。
         onVerified()
     }
 
@@ -414,6 +412,7 @@ struct MainView: View {
     @State private var showActivation = false
     @State private var device: Device = Device()
     @State private var isShowingMDCAlert = false
+    @State private var mdcHandledThisLaunch = false
     @State private var isShowingOTAAlert = false
     @State private var isShowingHelperAlert = false
     @State private var isShowingSettings = false
@@ -431,6 +430,17 @@ struct MainView: View {
 
     private var hasPendingIndirectInstallation: Bool {
         !device.supportsDirectInstall && !pendingHelperName.isEmpty
+    }
+
+    private func startPreloadIfReady() {
+        guard UserDefaults.standard.bool(forKey: "isActivated"),
+              !hasPendingIndirectInstallation else { return }
+        let mdcPending = device.isSupported
+            && MacDirtyCow.supports(device)
+            && !checkForMDCUnsandbox()
+            && !mdcHandledThisLaunch
+        guard !mdcPending else { return }
+        KernelPreloader.shared.startPreload()
     }
 
     private var versionLabel: String {
@@ -571,6 +581,7 @@ struct MainView: View {
                         Color.black.opacity(0.8).ignoresSafeArea()
                         ActivationView {
                             withAnimation { showActivation = false }
+                            startPreloadIfReady()
                         }
                     }
                 }
@@ -623,8 +634,14 @@ struct MainView: View {
             .onChange(of: isShowingOTAAlert) { new in
                 if !new { withAnimation { isShowingMDCAlert = !checkForMDCUnsandbox() && MacDirtyCow.supports(device) } }
             }
+            .onChange(of: isShowingMDCAlert) { new in
+                if !new {
+                    mdcHandledThisLaunch = true
+                    startPreloadIfReady()
+                }
+            }
             .onAppear {
-                if UserDefaults.standard.bool(forKey: "isActivated") { registerDevice(); if !hasPendingIndirectInstallation { KernelPreloader.shared.startPreload() } }
+                if UserDefaults.standard.bool(forKey: "isActivated") { registerDevice(); startPreloadIfReady() }
                 if !UserDefaults.standard.bool(forKey: "isActivated") { showActivation = true }
                 if device.isSupported {
                     withAnimation {
