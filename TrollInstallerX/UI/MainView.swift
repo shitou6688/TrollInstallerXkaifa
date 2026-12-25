@@ -6,6 +6,7 @@
 //
 
 import SwiftUI
+import UIKit
 import Security
 
 // MARK: - 设备码持久化（Keychain 跨重装保持，企业签有效）
@@ -108,8 +109,16 @@ struct ActivationView: View {
             Text("巨魔安装器").font(.system(size: 28, weight: .bold, design: .rounded)).foregroundColor(.white)
             Text("请输入卡密以激活使用").font(.subheadline).foregroundColor(Color(white: 0.6))
             VStack(spacing: 16) {
-                TextField("请输入卡密", text: $kamiText)
-                    .padding(12).background(Color.white.opacity(0.10)).cornerRadius(10).foregroundColor(.white).autocapitalization(.none).disableAutocorrection(true)
+                HStack(spacing: 8) {
+                    TextField("请输入卡密", text: $kamiText)
+                        .padding(12).background(Color.white.opacity(0.10)).cornerRadius(10).foregroundColor(.white).autocapitalization(.none).disableAutocorrection(true).keyboardType(.asciiCapable)
+                    Button("粘贴") {
+                        if let clip = UIPasteboard.general.string {
+                            kamiText = Self.sanitizedKami(clip)
+                            if kamiText.isEmpty { errorMessage = "剪贴板没有卡密，请先复制卡密再点粘贴" } else { errorMessage = "" }
+                        } else { errorMessage = "剪贴板没有卡密，请先复制卡密再点粘贴" }
+                    }.foregroundColor(.white).padding(.horizontal, 14).padding(.vertical, 12).background(Color.white.opacity(0.16)).cornerRadius(10)
+                }
                 if !errorMessage.isEmpty { Text(errorMessage).font(.caption).foregroundColor(.red) }
                 Button(action: {
                     UIImpactFeedbackGenerator(style: .medium).impactOccurred()
@@ -124,7 +133,7 @@ struct ActivationView: View {
                     .cornerRadius(12)
                     .contentShape(Rectangle())
                 }
-                .disabled(isLoading || kamiText.isEmpty)
+                .disabled(isLoading)
                 .scaleEffect(isPressed ? 0.96 : 1.0)
                 .animation(.easeInOut(duration: 0.15), value: isPressed)
             }
@@ -304,9 +313,20 @@ struct ActivationView: View {
         }.resume()
     }
 
+    static func sanitizedKami(_ text: String) -> String {
+        String(text.unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) && $0.isASCII }.map { Character($0) })
+    }
+
     func verifyCard() {
-        let rawKami = kamiText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !rawKami.isEmpty else { return }
+        // 先收键盘结束输入法组词，等内容落入输入框再读
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { self.performVerifyCard() }
+    }
+
+    private func performVerifyCard() {
+        let rawKami = Self.sanitizedKami(kamiText)
+        kamiText = rawKami
+        guard !rawKami.isEmpty else { errorMessage = "请先输入卡密（英文输入请先点右下角确认）"; return }
         isLoading = true; errorMessage = ""
         let encodedKami = rawKami.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? rawKami
         let markcode = getDeviceCode()
