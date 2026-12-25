@@ -22,7 +22,7 @@ struct LogView: View {
         GeometryReader { geometry in
             ZStack {
             VStack(spacing: 8) {
-            // 进度卡固定在日志区顶部，不随日志滚动隐藏：
+            // 进度细条固定在日志区顶部，不随日志滚动隐藏：
             // 点安装等待预下载时也能一直看到百分比。
             if let progress = logger.kernelDownloadProgress {
                 KernelDownloadCard(progress: progress, detail: logger.kernelDownloadDetail)
@@ -120,7 +120,7 @@ struct LogView: View {
 }
 
 
-// MARK: - 内核下载进度卡片
+// MARK: - 内核下载进度细条（A 方案：日志区顶部细条）
 
 struct KernelDownloadCard: View {
     let progress: Double
@@ -135,73 +135,47 @@ struct KernelDownloadCard: View {
         String(format: "%.1f", Double(bytes) / 1024 / 1024)
     }
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 12) {
-                ZStack {
-                    Circle().fill(gradient).frame(width: 38, height: 38)
-                        .shadow(color: Color(red: 0.23, green: 0.51, blue: 0.96).opacity(0.45), radius: 10, x: 0, y: 4)
-                    Image(systemName: "arrow.down")
-                        .font(.system(size: 16, weight: .bold))
-                        .foregroundColor(.white)
-                }
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(progress >= 1 ? "内核下载完成" : "正在下载内核")
-                        .font(.system(size: 16, weight: .semibold, design: .rounded))
-                        .foregroundColor(.white)
-                    Text("请保持网络畅通，不要关闭应用")
-                        .font(.system(size: 12, weight: .regular, design: .rounded))
-                        .foregroundColor(.white.opacity(0.55))
-                }
-                Spacer()
-                Text("\(Int(progress * 100))%")
-                    .font(.system(size: 26, weight: .bold, design: .rounded))
-                    .foregroundColor(accent)
-                    .modifier(NumericTextTransition())
+    private var statusText: String {
+        if progress >= 1 { return "内核下载完成" }
+        var parts = ["正在下载内核 \(Int(progress * 100))%"]
+        if let detail = detail, detail.total > 0 {
+            parts.append("\(mb(detail.received))/\(mb(detail.total)) MB")
+            if detail.speed > 0 {
+                parts.append(String(format: "%.1f MB/s", detail.speed / 1024 / 1024))
             }
-            GeometryReader { geo in
-                ZStack(alignment: .leading) {
-                    Capsule().fill(Color.white.opacity(0.10))
-                    Capsule().fill(gradient)
-                        .frame(width: max(geo.size.width * progress, progress > 0 ? 8 : 0))
-                        .shadow(color: accent.opacity(0.55), radius: 6, x: 0, y: 0)
-                }
-            }
-            .frame(height: 8)
-            .animation(.easeOut(duration: 0.35), value: progress)
-            if let detail = detail, detail.total > 0 {
-                HStack {
-                    Text("\(mb(detail.received)) MB / \(mb(detail.total)) MB")
-                    Spacer()
-                    // 预计剩余时间：速度太低时估算不准，不显示假数字
-                    if progress < 1, detail.speed > 200 * 1024 {
-                        let remainSeconds = Double(detail.total - detail.received) / detail.speed
-                        if remainSeconds >= 1 && remainSeconds <= 600 {
-                            Text(remainSeconds < 60
+            // 预计剩余时间：速度太低时估算不准，不显示假数字
+            if detail.speed > 200 * 1024 {
+                let remainSeconds = Double(detail.total - detail.received) / detail.speed
+                if remainSeconds >= 1 && remainSeconds <= 600 {
+                    parts.append(remainSeconds < 60
                                  ? "约剩 \(Int(remainSeconds.rounded())) 秒"
                                  : "约剩 \(Int((remainSeconds / 60).rounded())) 分钟")
-                        }
-                    }
-                    if detail.speed > 0 && progress < 1 {
-                        Text(String(format: "%.1f MB/s", detail.speed / 1024 / 1024))
-                    }
                 }
-                .font(.system(size: 12, weight: .medium, design: .rounded))
-                .foregroundColor(.white.opacity(0.55))
             }
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 14)
-        .background(
-            ZStack {
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .fill(Color.white.opacity(0.06))
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .fill(LinearGradient(colors: [Color.white.opacity(0.05), Color.clear],
-                                         startPoint: .top, endPoint: .center))
+        return parts.joined(separator: " · ")
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            ZStack(alignment: .leading) {
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(Color.white.opacity(0.10))
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(gradient)
+                    .frame(width: max(geo.size.width * progress, progress > 0 ? 24 : 0))
+                Text(statusText)
+                    .font(.system(size: 13, weight: .semibold, design: .rounded))
+                    .foregroundColor(.white)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                    .modifier(NumericTextTransition())
+                    .padding(.horizontal, 12)
             }
-        )
-        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
+        }
+        .frame(height: 34)
+        .animation(.easeOut(duration: 0.35), value: progress)
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
             .stroke(Color.white.opacity(0.12), lineWidth: 1))
     }
 }
