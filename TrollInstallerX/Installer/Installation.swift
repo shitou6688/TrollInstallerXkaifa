@@ -206,7 +206,7 @@ func tryKernelIndexDownload(_ outPath: String, isPreload: Bool = false) -> Bool 
         group.enter()
         DispatchQueue.global(qos: .userInitiated).async {
             defer { group.leave() }
-            for attempt in 1...3 {
+            for attempt in 1...5 {
                 // 竞速补发已把本片下完，或整体已超时：不再发新请求。
                 // 超时后 session 会被 invalidate，在已失效 session 上建任务不安全。
                 chunksLock.lock()
@@ -251,6 +251,16 @@ func tryKernelIndexDownload(_ outPath: String, isPreload: Bool = false) -> Bool 
             }
         }
     }
+    // 停滞检测：连接假活（速度 0~0.1MB/s 来回跳、迟迟下不完）时，
+    // 60 秒单片超时太久。逐片监测：8 秒窗口内新增不足 100KB 判定
+    // 假活，取消该片任务换新连接重下，已完成分片保留在 chunks 里
+    // 不受影响。每片最多停滞重连 2 次，之后放行到原 60 秒超时，
+    // 避免真慢网被反复误杀；重连次数计入单片 5 次尝试，全部失败
+    // 仍走原 grab 回退。
+    var stallTaskIDs = [Int: Int]()
+    var stallWindowStart = [Int: Date]()
+    var stallWindowBytes = [Int: Int64]()
+    var stallReconnects = [Int: Int]()
     // 轮询各片已收字节数更新百分比进度（细粒度，不等整片完成）
     var lastSampleTime = Date()
     var lastSampleBytes: Int64 = 0
@@ -274,6 +284,38 @@ func tryKernelIndexDownload(_ outPath: String, isPreload: Bool = false) -> Bool 
             Logger.setKernelDownloadDetail(received: min(received, length), total: length, speed: smoothedSpeed)
         }
         Logger.setKernelDownloadProgress(min(Double(received) / Double(length), 0.99))
+        // 停滞检测：逐片看 8 秒窗口内的字节增量。任务换新（重试/
+        // 竞速胜出取消旧任务）时重置窗口，避免拿旧任务的基线误判。
+        chunksLock.lock()
+        let stallSnapshot: [(Int, URLSessionDataTask)] = (0..<chunkCount).compactMap { index in
+            guard chunks[index] == nil, let task = chunkTasks[index] else { return nil }
+            return (index, task)
+        }
+        chunksLock.unlock()
+        for (index, task) in stallSnapshot {
+            let got = task.countOfBytesReceived
+            if stallTaskIDs[index] != task.taskIdentifier {
+                stallTaskIDs[index] = task.taskIdentifier
+                stallWindowStart[index] = now
+                stallWindowBytes[index] = got
+                continue
+            }
+            guard let windowStart = stallWindowStart[index],
+                  now.timeIntervalSince(windowStart) >= 8 else { continue }
+            let gained = got - (stallWindowBytes[index] ?? got)
+            if gained < 100 * 1024 && (stallReconnects[index] ?? 0) < 2 {
+                stallReconnects[index] = (stallReconnects[index] ?? 0) + 1
+                NSLog("[KernelIndex] 第 %d 片 8 秒仅新增 %lld 字节，判定停滞，取消重连（第 %d 次）", index, gained, stallReconnects[index] ?? 1)
+                stallTaskIDs[index] = nil
+                stallWindowStart[index] = nil
+                stallWindowBytes[index] = nil
+                task.cancel()
+            } else {
+                // 进展正常或已达重连上限：滑动窗口继续监测/放行
+                stallWindowStart[index] = now
+                stallWindowBytes[index] = got
+            }
+        }
         // 慢分片竞速补发：过半分片已完成、某片却还没下到一半，
         // 说明它碰上了慢节点。并行补发同一 Range 请求，谁先完成用谁，
         // 取消慢的那个。每片最多补发一次、总共最多补发 2 片，避免浪费带宽。
