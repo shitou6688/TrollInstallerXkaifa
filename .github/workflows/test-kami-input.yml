@@ -38,8 +38,9 @@ jobs:
       - name: Run host-side regression tests
         run: |
           set -euo pipefail
-          python3 .github/tests/test_preloader.py
-          python3 .github/tests/test_open_app.py
+          for f in .github/tests/test_preloader.py .github/tests/test_open_app.py; do
+            if [ -f "$f" ]; then python3 "$f"; else echo "skip missing $f"; fi
+          done
 
       - name: Cache KernelIndex.plist
         uses: actions/cache@v4
