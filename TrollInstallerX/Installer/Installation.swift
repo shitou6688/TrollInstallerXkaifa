@@ -36,7 +36,7 @@ func currentKernelIdentity() -> (model: String, build: String) {
 func writeKernelCacheMeta(for path: String) {
     let identity = currentKernelIdentity()
     let size = (try? fileManager.attributesOfItem(atPath: path))?[.size] as? UInt64 ?? 0
-    let meta: [String: Any] = ["model": identity.model, "build": identity.build, "size": NSNumber(value: size)]
+    let meta: [String: Any] = ["model": identity.model, "build": identity.build, "size": NSNumber(value: size), "indexVersion": NSNumber(value: 2)]
     if let data = try? PropertyListSerialization.data(fromPropertyList: meta, format: .binary, options: 0) {
         try? data.write(to: URL(fileURLWithPath: path + ".meta"), options: .atomic)
     }
@@ -53,6 +53,10 @@ func kernelCacheIsUsable(_ path: String) -> Bool {
           let metaModel = meta["model"] as? String,
           let metaBuild = meta["build"] as? String,
           let metaSize = (meta["size"] as? NSNumber)?.uint64Value else { return false }
+    // indexVersion 2: schema-1 index could pick the wrong kernelcache in
+    // multi-kernel IPSWs; caches written before the fix (no field) must
+    // be re-downloaded even when model/build/size match.
+    guard (meta["indexVersion"] as? NSNumber)?.intValue == 2 else { return false }
     let identity = currentKernelIdentity()
     return metaModel == identity.model && metaBuild == identity.build && metaSize == size
 }

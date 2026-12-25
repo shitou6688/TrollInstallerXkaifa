@@ -145,7 +145,7 @@ class RemoteZip:
         return raw
 
 
-def kernel_entry(url, model):
+def kernel_entry(url, model, boardconfigs):
     rz = RemoteZip(url)
     entries = rz.entries()
     manifest_name = next(
@@ -153,30 +153,27 @@ def kernel_entry(url, model):
     if not manifest_name:
         raise RuntimeError("BuildManifest.plist missing")
     manifest = plistlib.loads(rz.read_member(manifest_name))
-    chosen = None
-    fallback = None
+    # Match by boardconfig (Info.DeviceClass). SupportedProductTypes is
+    # empty in real BuildManifests; taking the first identity picks the
+    # wrong kernelcache in multi-kernel IPSWs (e.g. iPad8,9 15.5 crash).
+    # No match -> raise, entry skipped, runtime falls back to grab_kernelcache.
+    boards = {str(b).lower() for b in boardconfigs if b}
+    if not boards:
+        raise RuntimeError(f"no boardconfig for {model}")
+    path = None
     for ident in manifest.get("BuildIdentities", []):
         info = ident.get("Info", {})
         if str(info.get("Variant", "")).startswith("Research"):
             continue
-        path = ((ident.get("Manifest", {}).get("KernelCache") or {})
-                .get("Info", {}).get("Path"))
-        if not path or path not in entries:
+        if str(info.get("DeviceClass", "")).lower() not in boards:
             continue
-        if fallback is None:
-            fallback = path
-        products = info.get("SupportedProductTypes") or []
-        if model in products:
-            chosen = path
+        cand = ((ident.get("Manifest", {}).get("KernelCache") or {})
+                .get("Info", {}).get("Path"))
+        if cand and cand in entries:
+            path = cand
             break
-    path = chosen or fallback
     if not path:
-        # Plain kernelcache.* member fallback.
-        path = next((n for n in entries
-                     if n.rsplit("/", 1)[-1].lower().startswith("kernelcache.")),
-                    None)
-    if not path:
-        raise RuntimeError("kernelcache member not found")
+        raise RuntimeError(f"no kernelcache for {model} boards={sorted(boards)}")
     e = entries[path]
     return {
         "url": url,
@@ -197,6 +194,9 @@ def device_targets(device):
             if attempt == 2:
                 return []
             time.sleep(1 + attempt)
+    boards = [b.get("boardconfig") for b in j.get("boards", []) if isinstance(b, dict)]
+    if j.get("boardconfig"):
+        boards.append(j["boardconfig"])
     out, seen = [], set()
     for fw in j.get("firmwares", []):
         version, build, url = (str(fw.get("version", "")),
@@ -207,7 +207,7 @@ def device_targets(device):
         if not in_range(version):
             continue
         seen.add(build)
-        out.append((device, build, version, url))
+        out.append((device, build, version, url, tuple(sorted({b for b in boards if b}))))
     return out
 
 
@@ -232,12 +232,12 @@ def main():
     cache = {}
 
     def work(item):
-        device, build, version, url = item
+        device, build, version, url, boards = item
         key = f"{device}|{build}"
         try:
             ck = (url, device)
             if ck not in cache:
-                cache[ck] = kernel_entry(url, device)
+                cache[ck] = kernel_entry(url, device, boards)
             entry = dict(cache[ck])
             entry["version"] = version
             return key, entry, None
@@ -266,7 +266,7 @@ def main():
         return 1
 
     doc = {
-        "schema": 1,
+        "schema": 2,
         "generatedAt": datetime.now(timezone.utc).isoformat(),
         "source": "ipsw.me catalog + Apple CDN ZIP central directories",
         "coverage": {"devices": len(devices), "pairs": len(targets),
