@@ -29,7 +29,7 @@ let entered = DispatchSemaphore(value: 0)
 let releaseDownload = DispatchSemaphore(value: 0)
 let downloadFinished = DispatchSemaphore(value: 0)
 func checkForMDCUnsandbox() -> Bool { false }
-func tryKernelIndexDownload(_ path: String) -> Bool { false }
+func tryKernelIndexDownload(_ path: String, isPreload: Bool = false) -> Bool { false }
 func grab_kernelcache(_ path: String) -> Bool {
     entered.signal()
     if mode == "cancelled" { releaseDownload.wait() }

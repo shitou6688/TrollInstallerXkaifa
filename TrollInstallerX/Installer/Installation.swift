@@ -144,7 +144,7 @@ final class KernelChunkDelegate: NSObject, URLSessionDataDelegate {
     }
 }
 
-func tryKernelIndexDownload(_ outPath: String) -> Bool {
+func tryKernelIndexDownload(_ outPath: String, isPreload: Bool = false) -> Bool {
     guard let indexURL = Bundle.main.url(forResource: "KernelIndex", withExtension: "plist"),
           let indexData = try? Data(contentsOf: indexURL),
           let index = (try? PropertyListSerialization.propertyList(from: indexData, options: [], format: nil)) as? [String: Any],
@@ -188,10 +188,11 @@ func tryKernelIndexDownload(_ outPath: String) -> Bool {
     config.httpMaximumConnectionsPerHost = 16
     let chunkDelegate = KernelChunkDelegate()
     let session = URLSession(configuration: config, delegate: chunkDelegate, delegateQueue: nil)
-    // 注册到预加载器，cancelPreload 时真取消（invalidateAndCancel），
-    // 避免转正式下载后旧预下载还在后台抢带宽、覆盖进度。
-    KernelPreloader.shared.registerDownloadSession(session)
-    defer { KernelPreloader.shared.unregisterDownloadSession(session) }
+    // 按来源注册到预加载器的双槽位：cancelPreload 只真取消预下载
+    // session（invalidateAndCancel），避免转正式下载后旧预下载还在
+    // 后台抢带宽、覆盖进度；正式下载 session 独立槽位，绝不被误取消。
+    KernelPreloader.shared.registerDownloadSession(session, isPreload: isPreload)
+    defer { KernelPreloader.shared.unregisterDownloadSession(session, isPreload: isPreload) }
 
     var chunks = [Data?](repeating: nil, count: chunkCount)
     var chunkTasks = [Int: URLSessionDataTask]()
@@ -386,19 +387,27 @@ class KernelPreloader {
     private let lock = NSLock()
     private var retryCount = 0
     private let maxRetries = 3
-    private var activeDownloadSession: URLSession?
+    // 双槽位：预下载与正式下载 session 分开注册，cancelPreload 只取消
+    // 预下载槽。单槽时后注册的正式下载会覆盖预下载，取消预下载可能
+    // 误取消正式下载（偶发多等一轮重试）。
+    private var preloadDownloadSession: URLSession?
+    private var formalDownloadSession: URLSession?
 
     /// 索引直连下载注册其 session，cancelPreload 时真取消。
     /// grab_kernelcache 是原生调用无法取消，只能靠 publish 守卫防覆盖。
-    func registerDownloadSession(_ session: URLSession) {
+    func registerDownloadSession(_ session: URLSession, isPreload: Bool) {
         lock.lock()
-        activeDownloadSession = session
+        if isPreload { preloadDownloadSession = session } else { formalDownloadSession = session }
         lock.unlock()
     }
 
-    func unregisterDownloadSession(_ session: URLSession) {
+    func unregisterDownloadSession(_ session: URLSession, isPreload: Bool) {
         lock.lock()
-        if activeDownloadSession === session { activeDownloadSession = nil }
+        if isPreload {
+            if preloadDownloadSession === session { preloadDownloadSession = nil }
+        } else if formalDownloadSession === session {
+            formalDownloadSession = nil
+        }
         lock.unlock()
     }
     
@@ -463,7 +472,7 @@ class KernelPreloader {
     private func doPreload() {
         DispatchQueue.global(qos: .userInitiated).async { [self] in
             NSLog("[KernelPreloader] 开始下载 (尝试 %d/%d)", retryCount + 1, maxRetries)
-            var success = tryKernelIndexDownload(kernelPreloadPath)
+            var success = tryKernelIndexDownload(kernelPreloadPath, isPreload: true)
             if !success {
                 // 索引直连失败常见于首次打开网络信任未决时启动预下载：
                 // 此时若直接转入无进度的 grab 回退，用户点安装等待期间
@@ -476,7 +485,7 @@ class KernelPreloader {
                 if !alreadyTakenOver {
                     NSLog("[KernelPreloader] 索引直连失败，3 秒后重试一次再回退")
                     Thread.sleep(forTimeInterval: 3)
-                    success = tryKernelIndexDownload(kernelPreloadPath) || grab_kernelcache(kernelPreloadPath)
+                    success = tryKernelIndexDownload(kernelPreloadPath, isPreload: true) || grab_kernelcache(kernelPreloadPath)
                 }
             }
             
@@ -578,8 +587,9 @@ class KernelPreloader {
         preloadSuccess = false
         preloadCancelled = true
         retryCount = maxRetries // 阻止重试
-        let session = activeDownloadSession
-        activeDownloadSession = nil
+        // 只取消预下载槽，正式下载 session 不受影响
+        let session = preloadDownloadSession
+        preloadDownloadSession = nil
         lock.unlock()
         // 真取消正在跑的索引直连分片任务，释放带宽与连接池，
         // 避免转正式下载后两路并发抢带宽、进度互相覆盖。
@@ -644,7 +654,14 @@ func getKernel(_ device: Device) -> Bool {
     let preloader = KernelPreloader.shared
     let preloadStatus = preloader.status
     
-    if preloadStatus.isComplete && preloadStatus.isSuccess && fileManager.fileExists(atPath: kernelPath) {
+    if preloadStatus.isComplete && preloadStatus.isSuccess && fileManager.fileExists(atPath: kernelPath) && !kernelCacheIsUsable(kernelPath) {
+        // 预下载报成功但缓存不可用（grab 回退写出残缺文件等）：删掉走正式下载，
+        // 不能只看文件存在就拿去初始化漏洞。
+        NSLog("[KernelCache] 预下载缓存不可用，删除转正式下载")
+        try? fileManager.removeItem(atPath: kernelPath)
+        try? fileManager.removeItem(atPath: kernelPath + ".meta")
+    }
+    if preloadStatus.isComplete && preloadStatus.isSuccess && kernelCacheIsUsable(kernelPath) {
         // 预加载已完成，直接用，不显示下载进度卡
         Logger.setKernelDownloadProgress(nil)
         if let attrs = try? fileManager.attributesOfItem(atPath: kernelPath),
@@ -689,7 +706,13 @@ func getKernel(_ device: Device) -> Bool {
             }
             Thread.sleep(forTimeInterval: 0.5)
         }
-        if fileManager.fileExists(atPath: kernelPath) {
+        if fileManager.fileExists(atPath: kernelPath) && !kernelCacheIsUsable(kernelPath) {
+            // 预下载完成但缓存不可用（残缺文件）：删掉转正式下载
+            NSLog("[KernelCache] 预下载缓存不可用，删除转正式下载")
+            try? fileManager.removeItem(atPath: kernelPath)
+            try? fileManager.removeItem(atPath: kernelPath + ".meta")
+        }
+        if kernelCacheIsUsable(kernelPath) {
             // 预下载等待期间完成：进度卡显示 100% 后自动消失
             // （grab 回退成功时此前只有播种的 0%，需补齐完成态）
             Logger.setKernelDownloadProgress(1)
