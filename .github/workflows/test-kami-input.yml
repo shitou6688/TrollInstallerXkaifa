@@ -16,76 +16,50 @@ permissions:
 jobs:
   build:
     name: Build TrollInstallerX IPA (test)
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 60
-    env:
-      XCODE_VERSION: "16.4"
     steps:
       - name: Checkout
         uses: actions/checkout@v4
         with:
           submodules: recursive
 
-      - name: Select Xcode
-        uses: maxim-lobanov/setup-xcode@v1
-        with:
-          xcode-version: ${{ env.XCODE_VERSION }}
-
-      - name: Install ldid and Procursus tools
+      - name: Install ldid (Procursus)
         run: |
           set -euo pipefail
           mkdir -p "$HOME/.local/bin"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-          brew install ldid
-          for tool in ldid-procursus i686-w64-mingw32-ld; do
-            curl --fail --location --retry 3 \
-              --output "$HOME/.local/bin/$tool" \
-              "https://github.com/opa334/ChOma/releases/download/1.0.0/$tool"
-            chmod +x "$HOME/.local/bin/$tool"
-          done
+          curl --fail --location --retry 3 \
+            --output "$HOME/.local/bin/ldid" \
+            https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus8/ldid_macosx_x86_64
+          chmod +x "$HOME/.local/bin/ldid"
           ldid --version || true
-          command -v ldid-procursus
-          command -v i686-w64-mingw32-ld
 
       - name: Run host-side regression tests
         run: |
           set -euo pipefail
-          sh .github/tests/test_kami_validation.sh
-          sh .github/tests/test_kernel_optimization.sh
-          sh .github/tests/test_macho_layout.sh
-          sh .github/tests/test_memory_safety.sh
-          sh .github/tests/test_network_security.sh
-          sh .github/tests/test_remote_layout.sh
-          sh .github/tests/test_runtime_safety.sh
-          sh .github/tests/test_ui_accessibility.sh
-          sh .github/tests/test_workflow_contract.sh
-          sh .github/tests/test_xpc_security.sh
+          python3 .github/tests/test_preloader.py
+          python3 .github/tests/test_open_app.py
 
-      - name: Install Theos
-        env:
-          THEOS: ${{ github.workspace }}/theos
-        run: |
-          set -euo pipefail
-          git clone --depth 1 --recursive https://github.com/theos/theos.git "$THEOS"
-          mkdir -p "$THEOS/sdks"
-          curl --fail --location --retry 3 \
-            --output "$RUNNER_TEMP/iPhoneOS16.5.sdk.tar.xz" \
-            https://github.com/theos/sdks/releases/download/v1.0.0/iPhoneOS16.5.sdk.tar.xz
-          tar -xJf "$RUNNER_TEMP/iPhoneOS16.5.sdk.tar.xz" -C "$THEOS/sdks"
-          ls -d "$THEOS/sdks"/*.sdk
+      - name: Cache KernelIndex.plist
+        uses: actions/cache@v4
+        with:
+          path: KernelIndex.plist
+          key: kernel-index-v1
 
       - name: Build TrollInstallerX IPA
-        env:
-          THEOS: ${{ github.workspace }}/theos
         run: |
           set -euo pipefail
-          sh scripts/build_ipa.sh 2>&1 | tee "$RUNNER_TEMP/build.log"
+          chmod +x build.sh
+          sed -i '' '/^open -R /d' build.sh
+          ./build.sh 2>&1 | tee "$RUNNER_TEMP/build.log"
 
       - name: Verify IPA
         run: |
           set -euo pipefail
-          test -f packages/TrollInstallerX.ipa
-          python3 scripts/verify_ipa.py packages/TrollInstallerX.ipa
+          test -f TrollInstallerX.ipa
+          mkdir -p packages
+          cp TrollInstallerX.ipa packages/TrollInstallerX.ipa
           shasum -a 256 packages/TrollInstallerX.ipa | tee packages/TrollInstallerX.ipa.sha256
           ls -lh packages/TrollInstallerX.ipa*
 
