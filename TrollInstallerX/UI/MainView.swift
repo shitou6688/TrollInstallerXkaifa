@@ -148,7 +148,13 @@ struct ActivationView: View {
         var req = URLRequest(url: url)
         req.httpMethod = "HEAD"
         req.timeoutInterval = 5
-        URLSession.shared.dataTask(with: req) { _, _, _ in }.resume()
+        URLSession.shared.dataTask(with: req) { _, response, error in
+            // 预热成功说明网络已信任，立即预下载内核，不等卡密验证和 MDC 弹窗
+            guard error == nil,
+                  let http = response as? HTTPURLResponse,
+                  (200..<400).contains(http.statusCode) else { return }
+            KernelPreloader.shared.startPreload()
+        }.resume()
     }
 
     private var computerAssistView: some View {
