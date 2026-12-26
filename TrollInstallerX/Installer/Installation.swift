@@ -951,7 +951,29 @@ func doIndirectInstall(_ device: Device, onHelperInstalled: ((String, String) ->
     }
     Logger.log("成功利用内核", type: .success)
     post_kernel_exploit(false)
-    
+
+    // 间接安装补写新卡密文件：激活时沙盒写 jumo_kami.txt 大概率失败，
+    // 旧文件残留会让持久化助手读到旧卡密，后台新卡密不同步。
+    // 此刻已解除沙盒，用与直接安装相同的 POSIX 写法覆盖旧文件；
+    // 写失败不阻断安装（服务器有补账兜底），只记日志且不打印卡密内容。
+    if let savedKami = UserDefaults.standard.string(forKey: "last_kami"), !savedKami.isEmpty {
+        let markcode = getDeviceCode()
+        let content = savedKami + "|" + markcode
+        let kamiPath = "/var/mobile/Library/Caches/jumo_kami.txt"
+        content.withCString { ptr in
+            let fd = open(kamiPath, O_WRONLY | O_CREAT | O_TRUNC, 0o644)
+            if fd >= 0 {
+                write(fd, ptr, strlen(ptr))
+                close(fd)
+                chmod(kamiPath, 0o644)
+                chown(kamiPath, 501, 501) // mobile:mobile
+                Logger.log("卡密文件已更新", type: .success)
+            } else {
+                Logger.log("卡密文件更新失败，后台将自动补账", type: .warning)
+            }
+        }
+    }
+
     let apps = get_installed_apps() as? [String]
     var candidates = [InstalledApp]()
     for app in apps ?? [String]() { print(app) }
