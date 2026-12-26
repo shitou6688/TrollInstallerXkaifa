@@ -122,7 +122,7 @@ struct ActivationView: View {
                                     if kamiText.isEmpty { errorMessage = "剪贴板没有卡密，请先复制卡密再点粘贴" } else { errorMessage = "" }
                                 } else { errorMessage = "剪贴板没有卡密，请先复制卡密再点粘贴" }
                             }
-                            .font(.system(size: 17, weight: .semibold)).foregroundColor(Color(red: 0.15, green: 0.55, blue: 1.0))
+                            .font(.system(size: 17, weight: .semibold)).foregroundColor(Color(red: 0.23, green: 0.51, blue: 0.96))
                             .padding(.horizontal, 16).padding(.vertical, 12).contentShape(Rectangle())
                         }
                     )
