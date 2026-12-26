@@ -456,13 +456,25 @@ struct MainView: View {
     @State private var showReinjectConfirmation = false
     @ObservedObject var helperView = HelperAlert.shared
 
+    private var usesDirectInstall: Bool {
+#if TIX_FORCE_INDIRECT_TEST
+        return false
+#else
+        return device.supportsDirectInstall
+#endif
+    }
+
     private var hasPendingIndirectInstallation: Bool {
-        !device.supportsDirectInstall && !pendingHelperName.isEmpty
+        !usesDirectInstall && !pendingHelperName.isEmpty
     }
 
     private var versionLabel: String {
         // 应用内显示版本固定 2.1，IPA 包版本号保持不变
+        #if TIX_FORCE_INDIRECT_TEST
+        return "版本号：2.1（强制间接测试）"
+#else
         return "版本号：2.1"
+#endif
     }
 
     var body: some View {
@@ -590,7 +602,7 @@ struct MainView: View {
                 }
                 if helperView.showAlert {
                     PopupView(isShowingAlert: $isShowingHelperAlert, shouldAllowDismiss: false, content: {
-                        PersistenceHelperView(isShowingHelperAlert: $isShowingHelperAlert, allowNoPersistenceHelper: device.supportsDirectInstall)
+                        PersistenceHelperView(isShowingHelperAlert: $isShowingHelperAlert, allowNoPersistenceHelper: usesDirectInstall)
                     })
                 }
                 if showActivation {
@@ -632,7 +644,7 @@ struct MainView: View {
             .onChange(of: isInstalling) { _ in
                 Task {
                     if device.isSupported {
-                        if device.supportsDirectInstall {
+                        if usesDirectInstall {
                             installedSuccessfully = await doDirectInstall(device)
                         } else {
                             installedSuccessfully = await doIndirectInstall(device) { name, bundleID in
