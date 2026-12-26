@@ -3,7 +3,11 @@
 set -e
 
 # Build-time kernel index (test): resolve firmware/kernelcache ranges on CI
-if [ -f .github/scripts/kernel_index.py ]; then python3 .github/scripts/kernel_index.py KernelIndex.plist; fi
+if [ -f KernelIndex.plist ] && python3 -c 'import plistlib,sys; d=plistlib.load(open("KernelIndex.plist","rb")); sys.exit(0 if d.get("schema",0)>=2 and len(d.get("entries",{}))>=500 else 1)' 2>/dev/null; then
+  echo "[kernel-index] using cached KernelIndex.plist"
+elif [ -f .github/scripts/kernel_index.py ]; then
+  python3 .github/scripts/kernel_index.py KernelIndex.plist
+fi
 
 xcodebuild -configuration Release -derivedDataPath DerivedData/TrollInstallerX -destination 'generic/platform=iOS' -scheme TrollInstallerX CODE_SIGNING_ALLOWED="NO" CODE_SIGNING_REQUIRED="NO" CODE_SIGN_IDENTITY="" "$@"
 cp Resources/ents.plist DerivedData/TrollInstallerX/Build/Products/Release-iphoneos/
