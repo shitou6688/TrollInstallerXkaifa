@@ -110,21 +110,21 @@ struct ActivationView: View {
             Text("请输入卡密以激活使用").font(.subheadline).foregroundColor(Color(white: 0.6))
             VStack(spacing: 16) {
                 TextField("请输入卡密", text: $kamiText)
-                    .padding(.vertical, 12).padding(.leading, 12).padding(.trailing, 80)
+                    .padding(.vertical, 12).padding(.leading, 12).padding(.trailing, 76)
                     .background(Color.white.opacity(0.10)).cornerRadius(10).foregroundColor(.white).autocapitalization(.none).disableAutocorrection(true).keyboardType(.asciiCapable)
                     .overlay(
-                        HStack {
+                        HStack(spacing: 0) {
                             Spacer()
+                            Rectangle().fill(Color.white.opacity(0.25)).frame(width: 1, height: 24)
                             Button("粘贴") {
                                 if let clip = UIPasteboard.general.string {
                                     kamiText = Self.sanitizedKami(clip)
                                     if kamiText.isEmpty { errorMessage = "剪贴板没有卡密，请先复制卡密再点粘贴" } else { errorMessage = "" }
                                 } else { errorMessage = "剪贴板没有卡密，请先复制卡密再点粘贴" }
                             }
-                            .font(.system(size: 14, weight: .semibold)).foregroundColor(.white)
-                            .padding(.horizontal, 14).padding(.vertical, 9)
-                            .background(Color(red: 0.10, green: 0.45, blue: 0.95)).cornerRadius(10)
-                        }.padding(.trailing, 6)
+                            .font(.system(size: 15, weight: .semibold)).foregroundColor(Color(red: 0.35, green: 0.75, blue: 1.0))
+                            .padding(.horizontal, 16).padding(.vertical, 12).contentShape(Rectangle())
+                        }
                     )
                 if !errorMessage.isEmpty { Text(errorMessage).font(.caption).foregroundColor(.red) }
                 Button(action: {
