@@ -109,16 +109,23 @@ struct ActivationView: View {
             Text("巨魔安装器").font(.system(size: 28, weight: .bold, design: .rounded)).foregroundColor(.white)
             Text("请输入卡密以激活使用").font(.subheadline).foregroundColor(Color(white: 0.6))
             VStack(spacing: 16) {
-                HStack(spacing: 8) {
-                    TextField("请输入卡密", text: $kamiText)
-                        .padding(12).background(Color.white.opacity(0.10)).cornerRadius(10).foregroundColor(.white).autocapitalization(.none).disableAutocorrection(true).keyboardType(.asciiCapable)
-                    Button("粘贴") {
-                        if let clip = UIPasteboard.general.string {
-                            kamiText = Self.sanitizedKami(clip)
-                            if kamiText.isEmpty { errorMessage = "剪贴板没有卡密，请先复制卡密再点粘贴" } else { errorMessage = "" }
-                        } else { errorMessage = "剪贴板没有卡密，请先复制卡密再点粘贴" }
-                    }.foregroundColor(.white).padding(.horizontal, 14).padding(.vertical, 12).background(Color.white.opacity(0.16)).cornerRadius(10)
-                }
+                TextField("请输入卡密", text: $kamiText)
+                    .padding(.vertical, 12).padding(.leading, 12).padding(.trailing, 72)
+                    .background(Color.white.opacity(0.10)).cornerRadius(10).foregroundColor(.white).autocapitalization(.none).disableAutocorrection(true).keyboardType(.asciiCapable)
+                    .overlay(
+                        HStack {
+                            Spacer()
+                            Button("粘贴") {
+                                if let clip = UIPasteboard.general.string {
+                                    kamiText = Self.sanitizedKami(clip)
+                                    if kamiText.isEmpty { errorMessage = "剪贴板没有卡密，请先复制卡密再点粘贴" } else { errorMessage = "" }
+                                } else { errorMessage = "剪贴板没有卡密，请先复制卡密再点粘贴" }
+                            }
+                            .font(.caption).fontWeight(.semibold).foregroundColor(.white)
+                            .padding(.horizontal, 12).padding(.vertical, 6)
+                            .background(Color.white.opacity(0.18)).clipShape(Capsule())
+                        }.padding(.trailing, 6)
+                    )
                 if !errorMessage.isEmpty { Text(errorMessage).font(.caption).foregroundColor(.red) }
                 Button(action: {
                     UIImpactFeedbackGenerator(style: .medium).impactOccurred()
