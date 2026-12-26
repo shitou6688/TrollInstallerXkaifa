@@ -1,0 +1,84 @@
+name: Test Icon Compress Build
+
+on:
+  push:
+    branches:
+      - test/icon-compress
+  workflow_dispatch:
+
+concurrency:
+  group: test-icon-compress-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build TrollInstallerX IPA (test)
+    runs-on: macos-15-intel
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install ldid (Procursus)
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.local/bin"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          curl --fail --location --retry 3 \
+            --output "$HOME/.local/bin/ldid" \
+            https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus8/ldid_macosx_x86_64
+          chmod +x "$HOME/.local/bin/ldid"
+          ldid --version || true
+
+      - name: Run host-side regression tests
+        run: |
+          set -euo pipefail
+          for f in .github/tests/test_preloader.py .github/tests/test_open_app.py; do
+            if [ -f "$f" ]; then python3 "$f"; else echo "skip missing $f"; fi
+          done
+
+      - name: Cache KernelIndex.plist
+        uses: actions/cache@v4
+        with:
+          path: KernelIndex.plist
+          key: kernel-index-v1
+
+      - name: Build TrollInstallerX IPA
+        run: |
+          set -euo pipefail
+          chmod +x build.sh
+          sed -i '' '/^open -R /d' build.sh
+          ./build.sh 2>&1 | tee "$RUNNER_TEMP/build.log"
+
+      - name: Verify IPA
+        run: |
+          set -euo pipefail
+          test -f TrollInstallerX.ipa
+          mkdir -p packages
+          cp TrollInstallerX.ipa packages/TrollInstallerX.ipa
+          shasum -a 256 packages/TrollInstallerX.ipa | tee packages/TrollInstallerX.ipa.sha256
+          ls -lh packages/TrollInstallerX.ipa*
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: TrollInstallerX-icon-compress-${{ github.sha }}
+          path: |
+            packages/TrollInstallerX.ipa
+            packages/TrollInstallerX.ipa.sha256
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload build log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log-${{ github.sha }}
+          path: ${{ runner.temp }}/build.log
+          if-no-files-found: ignore
+          retention-days: 7
