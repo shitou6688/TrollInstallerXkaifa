@@ -2,9 +2,9 @@
   "images": [
     {
       "filename": "AppIcon.png",
-      "idiom": "universal",
-      "platform": "ios",
-      "size": "1024x1024"
+      "idiom": "iphone",
+      "scale": "3x",
+      "size": "60x60"
     }
   ],
   "info": {
@@ -12,3 +12,17 @@
     "version": 1
   }
 }
+
+
+
+
+
+
+
+
+
+
+
+
+
+
