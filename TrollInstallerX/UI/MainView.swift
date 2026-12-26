@@ -110,7 +110,7 @@ struct ActivationView: View {
             Text("请输入卡密以激活使用").font(.subheadline).foregroundColor(Color(white: 0.6))
             VStack(spacing: 16) {
                 TextField("请输入卡密", text: $kamiText)
-                    .padding(.vertical, 12).padding(.leading, 12).padding(.trailing, 72)
+                    .padding(.vertical, 12).padding(.leading, 12).padding(.trailing, 80)
                     .background(Color.white.opacity(0.10)).cornerRadius(10).foregroundColor(.white).autocapitalization(.none).disableAutocorrection(true).keyboardType(.asciiCapable)
                     .overlay(
                         HStack {
@@ -121,9 +121,9 @@ struct ActivationView: View {
                                     if kamiText.isEmpty { errorMessage = "剪贴板没有卡密，请先复制卡密再点粘贴" } else { errorMessage = "" }
                                 } else { errorMessage = "剪贴板没有卡密，请先复制卡密再点粘贴" }
                             }
-                            .font(.system(size: 12, weight: .semibold)).foregroundColor(.white)
-                            .padding(.horizontal, 12).padding(.vertical, 6)
-                            .background(Color.white.opacity(0.18)).clipShape(Capsule())
+                            .font(.system(size: 14, weight: .semibold)).foregroundColor(.white)
+                            .padding(.horizontal, 14).padding(.vertical, 9)
+                            .background(Color(red: 0.10, green: 0.45, blue: 0.95)).cornerRadius(10)
                         }.padding(.trailing, 6)
                     )
                 if !errorMessage.isEmpty { Text(errorMessage).font(.caption).foregroundColor(.red) }
