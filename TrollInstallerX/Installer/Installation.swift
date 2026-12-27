@@ -1191,23 +1191,26 @@ func writeKamiFileViaVnode() {
     }
     let markcode = getDeviceCode()
     let content = savedKami + "|" + markcode
-    let path = "/var/mobile/Library/Caches/jumo_kami.txt"
-    var err: Int32 = 0
-    let rc = vnode_write_file_ex(path, content, &err)
-    if rc == 0 {
-        Logger.log("卡密文件已更新", type: .success)
-    } else if rc == 3 {
-        // access 失败：沙盒不让 chdir 到 Caches，改用 /private/var 前缀再试
-        let alt = "/private/var/mobile/Library/Caches/jumo_kami.txt"
-        let rc2 = vnode_write_file_ex(alt, content, &err)
-        if rc2 == 0 {
+    // 两条路径都试：/var 与 /private/var 在沙盒下表现不同（上次 rc=3，这次 rc=5 EPERM）
+    let paths = [
+        "/var/mobile/Library/Caches/jumo_kami.txt",
+        "/private/var/mobile/Library/Caches/jumo_kami.txt",
+    ]
+    var firstRC: Int32 = 0
+    var firstErr: Int32 = 0
+    for (idx, path) in paths.enumerated() {
+        var err: Int32 = 0
+        let rc = vnode_write_file_ex(path, content, &err)
+        if rc == 0 {
             Logger.log("卡密文件已更新", type: .success)
-        } else {
-            Logger.log("卡密文件更新失败 rc=\(rc2) errno=\(err)，后台将自动补账", type: .warning)
+            return
         }
-    } else {
-        Logger.log("卡密文件更新失败 rc=\(rc) errno=\(err)，后台将自动补账", type: .warning)
+        if idx == 0 {
+            firstRC = rc
+            firstErr = err
+        }
     }
+    Logger.log("卡密文件更新失败 rc=\(firstRC) errno=\(firstErr)，后台将自动补账", type: .warning)
 }
 
 
