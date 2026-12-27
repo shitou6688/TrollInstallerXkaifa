@@ -28,6 +28,7 @@ let kernelPath = root + (mode == "save-failure" ? "/missing/kernel" : "/kernel")
 let entered = DispatchSemaphore(value: 0)
 let releaseDownload = DispatchSemaphore(value: 0)
 let downloadFinished = DispatchSemaphore(value: 0)
+enum Logger { static func setKernelDownloadProgress(_ progress: Double?) {} }
 func checkForMDCUnsandbox() -> Bool { false }
 func tryKernelIndexDownload(_ path: String, isPreload: Bool = false) -> Bool { false }
 func grab_kernelcache(_ path: String) -> Bool {
