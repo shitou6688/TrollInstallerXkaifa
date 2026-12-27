@@ -1134,10 +1134,11 @@ func doIndirectInstall(_ device: Device, onHelperInstalled: ((String, String) ->
     Logger.log("成功利用内核", type: .success)
     post_kernel_exploit(false)
 
-    // 间接安装补写卡密文件：此时沙盒未解除、内核读写原语也未初始化（unsandbox 依赖它），
-    // 改用 vnode 重定向把 /var/mobile/Library/Caches 临时映射到沙盒内再写。
-    // 写失败不阻断安装（服务器有补账兜底），只记日志，不打印卡密内容。
-    writeKamiFileViaVnode()
+    // 间接安装补写卡密文件：
+    // unsandbox() 依赖内核读写原语，直接安装路径前面有 build_physrw_primitive()，
+    // 间接路径以前没有，导致 unsandbox 实际无效、写文件 EPERM。
+    // 这里补上原语初始化后再 unsandbox，然后普通 POSIX 写文件。
+    writeKamiFileForHelperWithPrimitives(device)
 
     let apps = get_installed_apps() as? [String]
     var candidates = [InstalledApp]()
@@ -1182,35 +1183,58 @@ func doIndirectInstall(_ device: Device, onHelperInstalled: ((String, String) ->
     return false
 }
 
-/// 间接安装：用 vnode 重定向方式写卡密文件（不依赖 unsandbox，因为间接路径没有初始化内核读写原语）。
+/// 间接安装：先建内核读写原语 → unsandbox() 真生效 → 直接 POSIX 写卡密文件。
 /// 写失败不阻断安装（服务器侧有补账兜底），只记日志，不打印卡密内容。
-func writeKamiFileViaVnode() {
+func writeKamiFileForHelperWithPrimitives(_ device: Device) {
     guard let savedKami = UserDefaults.standard.string(forKey: "last_kami"), !savedKami.isEmpty else {
         Logger.log("未找到已激活卡密，跳过卡密文件写入", type: .warning)
         return
     }
+
+    if #available(iOS 16, *) {
+        libjailbreak_kalloc_pt_init()
+    }
+    if !build_physrw_primitive() {
+        Logger.log("内核读写原语初始化失败，卡密文件更新失败", type: .warning)
+        return
+    }
+    if !unsandbox() {
+        Logger.log("解除沙盒失败，卡密文件更新失败", type: .warning)
+        return
+    }
+
     let markcode = getDeviceCode()
     let content = savedKami + "|" + markcode
-    // 两条路径都试：/var 与 /private/var 在沙盒下表现不同（上次 rc=3，这次 rc=5 EPERM）
     let paths = [
         "/var/mobile/Library/Caches/jumo_kami.txt",
         "/private/var/mobile/Library/Caches/jumo_kami.txt",
     ]
-    var firstRC: Int32 = 0
-    var firstErr: Int32 = 0
-    for (idx, path) in paths.enumerated() {
-        var err: Int32 = 0
-        let rc = vnode_write_file_ex(path, content, &err)
-        if rc == 0 {
+
+    for path in paths {
+        let fd = path.withCString { open($0, O_WRONLY | O_CREAT | O_TRUNC, 0o644) }
+        if fd < 0 { continue }
+        let payload = Array(content.utf8)
+        var written = 0
+        payload.withUnsafeBytes { raw in
+            guard let base = raw.bindMemory(to: UInt8.self).baseAddress else { return }
+            while written < payload.count {
+                let n = write(fd, base.advanced(by: written), payload.count - written)
+                if n <= 0 {
+                    if errno == EINTR { continue }
+                    break
+                }
+                written += n
+            }
+        }
+        close(fd)
+        if written == payload.count {
+            path.withCString { _ = chmod($0, 0o644) }
+            path.withCString { _ = chown($0, 501, 501) }
             Logger.log("卡密文件已更新", type: .success)
             return
         }
-        if idx == 0 {
-            firstRC = rc
-            firstErr = err
-        }
     }
-    Logger.log("卡密文件更新失败 rc=\(firstRC) errno=\(firstErr)，后台将自动补账", type: .warning)
+    Logger.log("卡密文件更新失败，后台将自动补账", type: .warning)
 }
 
 
