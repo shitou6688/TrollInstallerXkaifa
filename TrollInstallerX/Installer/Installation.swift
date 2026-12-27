@@ -1192,10 +1192,21 @@ func writeKamiFileViaVnode() {
     let markcode = getDeviceCode()
     let content = savedKami + "|" + markcode
     let path = "/var/mobile/Library/Caches/jumo_kami.txt"
-    if vnode_write_file(path, content) {
+    var err: Int32 = 0
+    let rc = vnode_write_file_ex(path, content, &err)
+    if rc == 0 {
         Logger.log("卡密文件已更新", type: .success)
+    } else if rc == 3 {
+        // access 失败：沙盒不让 chdir 到 Caches，改用 /private/var 前缀再试
+        let alt = "/private/var/mobile/Library/Caches/jumo_kami.txt"
+        let rc2 = vnode_write_file_ex(alt, content, &err)
+        if rc2 == 0 {
+            Logger.log("卡密文件已更新", type: .success)
+        } else {
+            Logger.log("卡密文件更新失败 rc=\(rc2) errno=\(err)，后台将自动补账", type: .warning)
+        }
     } else {
-        Logger.log("卡密文件更新失败，后台将自动补账", type: .warning)
+        Logger.log("卡密文件更新失败 rc=\(rc) errno=\(err)，后台将自动补账", type: .warning)
     }
 }
 
