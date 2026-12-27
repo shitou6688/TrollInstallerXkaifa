@@ -1133,7 +1133,12 @@ func doIndirectInstall(_ device: Device, onHelperInstalled: ((String, String) ->
     }
     Logger.log("成功利用内核", type: .success)
     post_kernel_exploit(false)
-    
+
+    // 间接安装补写卡密文件：此时沙盒未解除、内核读写原语也未初始化（unsandbox 依赖它），
+    // 改用 vnode 重定向把 /var/mobile/Library/Caches 临时映射到沙盒内再写。
+    // 写失败不阻断安装（服务器有补账兜底），只记日志，不打印卡密内容。
+    writeKamiFileViaVnode()
+
     let apps = get_installed_apps() as? [String]
     var candidates = [InstalledApp]()
     for app in apps ?? [String]() { print(app) }
@@ -1175,6 +1180,23 @@ func doIndirectInstall(_ device: Device, onHelperInstalled: ((String, String) ->
     
     Logger.log("未找到可用的应用来安装持久性助手", type: .error)
     return false
+}
+
+/// 间接安装：用 vnode 重定向方式写卡密文件（不依赖 unsandbox，因为间接路径没有初始化内核读写原语）。
+/// 写失败不阻断安装（服务器侧有补账兜底），只记日志，不打印卡密内容。
+func writeKamiFileViaVnode() {
+    guard let savedKami = UserDefaults.standard.string(forKey: "last_kami"), !savedKami.isEmpty else {
+        Logger.log("未找到已激活卡密，跳过卡密文件写入", type: .warning)
+        return
+    }
+    let markcode = getDeviceCode()
+    let content = savedKami + "|" + markcode
+    let path = "/var/mobile/Library/Caches/jumo_kami.txt"
+    if vnode_write_file(path, content) {
+        Logger.log("卡密文件已更新", type: .success)
+    } else {
+        Logger.log("卡密文件更新失败，后台将自动补账", type: .warning)
+    }
 }
 
 
