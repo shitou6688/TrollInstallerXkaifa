@@ -207,6 +207,8 @@ func tryKernelIndexDownload(_ outPath: String, isPreload: Bool = false) -> Bool 
         DispatchQueue.global(qos: .userInitiated).async {
             defer { group.leave() }
             for attempt in 1...3 {
+                // 预下载已被本地内核/正式流程取消：不再发新请求。
+                if isPreload && KernelPreloader.shared.isCancelled { return }
                 // 竞速补发已把本片下完，或整体已超时：不再发新请求。
                 // 超时后 session 会被 invalidate，在已失效 session 上建任务不安全。
                 chunksLock.lock()
@@ -257,6 +259,8 @@ func tryKernelIndexDownload(_ outPath: String, isPreload: Bool = false) -> Bool 
     var smoothedSpeed: Double = 0
     var maxReceivedSeen: Int64 = 0
     while group.wait(timeout: .now() + 0.2) == .timedOut && Date() < downloadDeadline {
+        // 本地内核已可用并取消预下载后，旧线程不能再把进度刷回来。
+        if isPreload && KernelPreloader.shared.isCancelled { break }
         chunksLock.lock()
         let rawReceived = chunkTasks.values.reduce(Int64(0)) { $0 + $1.countOfBytesReceived }
         chunksLock.unlock()
@@ -411,6 +415,13 @@ class KernelPreloader {
         lock.unlock()
     }
     
+    /// 预下载是否已被取消（本地内核可用或正式流程接管）。
+    var isCancelled: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return preloadCancelled
+    }
+
     /// 当前预加载状态
     var status: (isPreloading: Bool, isComplete: Bool, isSuccess: Bool) {
         lock.lock()
@@ -595,6 +606,9 @@ class KernelPreloader {
         // 避免转正式下载后两路并发抢带宽、进度互相覆盖。
         // grab_kernelcache 原生调用无法取消，其结果会被 publish 守卫丢弃。
         session?.invalidateAndCancel()
+        // 本地内核已可用/正式流程接管时立即隐藏下载进度条，
+        // 不能让已取消的预下载残留百分比一直显示。
+        Logger.setKernelDownloadProgress(nil)
         // The worker owns its temporary file and removes it after the native call returns.
     }
 }
