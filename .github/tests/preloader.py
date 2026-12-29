@@ -14,7 +14,14 @@ def extract_func(name):
 
 # kernelCacheIsUsable depends on currentKernelIdentity; KernelPreloader
 # publish path calls writeKernelCacheMeta. Extract all three real impls.
-kernel_cache_usable = extract_func('currentKernelIdentity') + '\n' + extract_func('writeKernelCacheMeta') + '\n' + extract_func('kernelCacheIsUsable')
+kernel_cache_usable = '\n'.join(extract_func(name) for name in [
+    'currentKernelIdentity', 'kernelIndexEntryFingerprint',
+    'kernelIndexGeneratedAt', 'parseKernelIndexData',
+    'loadBundledKernelIndex', 'validatedServerKernelIndex',
+    'loadCachedServerKernelIndex', 'bestLocalKernelIndex',
+    'currentKernelIndexEntry', 'kernelCacheCRC32',
+    'writeKernelCacheMeta', 'kernelCacheIsUsable',
+])
 preloader = kernel_cache_usable + '\n' + source[source.index('class KernelPreloader {'):source.index('\nfunc checkForMDCUnsandbox')]
 stub = r'''
 import Foundation
@@ -23,6 +30,8 @@ let mode = CommandLine.arguments[1]
 let root = fileManager.temporaryDirectory.appendingPathComponent(UUID().uuidString).path
 try fileManager.createDirectory(atPath: root, withIntermediateDirectories: true)
 defer { try? fileManager.removeItem(atPath: root) }
+let docsDir = root
+let serverKernelIndexCachePath = root + "/KernelIndex.server.plist"
 let kernelPreloadPath = root + "/preload"
 let kernelPath = root + (mode == "save-failure" ? "/missing/kernel" : "/kernel")
 let entered = DispatchSemaphore(value: 0)

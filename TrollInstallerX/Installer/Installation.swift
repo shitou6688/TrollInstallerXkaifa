@@ -30,13 +30,175 @@ func currentKernelIdentity() -> (model: String, build: String) {
     return (model, build)
 }
 
+
+// MARK: - 服务器内核索引（三级回退：服务器 -> 包内 -> 官方 grab）
+// 服务器只放索引文件，内核仍直连苹果 CDN。服务器拉不到/超时/校验不过
+// 立刻用包内索引，不弹窗、不等；包内未命中再走官方 grab_kernelcache。
+let serverKernelIndexURLString = "https://www.modelscope.cn/datasets/qwer1234561476/jumo/resolve/master/KernelIndex.plist"
+let serverKernelIndexCachePath = docsDir + "/KernelIndex.server.plist"
+private var lastServerKernelIndexFetchAttempt: Date?
+private let serverKernelIndexFetchLock = NSLock()
+
+func kernelIndexEntryFingerprint(_ entry: [String: Any]) -> String? {
+    guard let url = entry["url"] as? String,
+          let offset = (entry["offset"] as? NSNumber)?.int64Value,
+          let length = (entry["length"] as? NSNumber)?.int64Value,
+          let uncompressedSize = (entry["uncompressedSize"] as? NSNumber)?.int64Value,
+          let crc32 = (entry["crc32"] as? NSNumber)?.uint32Value,
+          offset >= 0, length > 0, uncompressedSize > 0 else { return nil }
+    return "\(url)|\(offset)|\(length)|\(uncompressedSize)|\(crc32)"
+}
+
+func kernelIndexGeneratedAt(_ index: [String: Any]) -> Date? {
+    guard let raw = index["generatedAt"] as? String else { return nil }
+    let fractional = ISO8601DateFormatter()
+    fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+    if let date = fractional.date(from: raw) { return date }
+    let plain = ISO8601DateFormatter()
+    plain.formatOptions = [.withInternetDateTime]
+    return plain.date(from: raw)
+}
+
+func parseKernelIndexData(_ data: Data) -> [String: Any]? {
+    guard data.count >= 100 * 1024, data.count <= 2 * 1024 * 1024,
+          let index = (try? PropertyListSerialization.propertyList(from: data, options: [], format: nil)) as? [String: Any],
+          (index["schema"] as? NSNumber)?.intValue == 2,
+          let entries = index["entries"] as? [String: Any], !entries.isEmpty,
+          kernelIndexGeneratedAt(index) != nil else { return nil }
+    return index
+}
+
+func loadBundledKernelIndex() -> [String: Any]? {
+    guard let url = Bundle.main.url(forResource: "KernelIndex", withExtension: "plist"),
+          let data = try? Data(contentsOf: url),
+          let index = (try? PropertyListSerialization.propertyList(from: data, options: [], format: nil)) as? [String: Any],
+          (index["schema"] as? NSNumber)?.intValue == 2,
+          index["entries"] is [String: Any] else { return nil }
+    return index
+}
+
+// 服务器/缓存索引校验：条数不少于包内、生成时间不早于包内、本机条目
+// 必须存在且指向苹果 CDN。任一不过整份丢弃，防旧版/半截/错误页盖回来。
+func validatedServerKernelIndex(_ data: Data, bundled: [String: Any]) -> [String: Any]? {
+    guard let index = parseKernelIndexData(data),
+          let entries = index["entries"] as? [String: Any],
+          let bundledEntries = bundled["entries"] as? [String: Any],
+          entries.count >= bundledEntries.count,
+          let generatedAt = kernelIndexGeneratedAt(index),
+          let bundledGeneratedAt = kernelIndexGeneratedAt(bundled),
+          generatedAt >= bundledGeneratedAt else { return nil }
+    let identity = currentKernelIdentity()
+    guard let entry = entries["\(identity.model)|\(identity.build)"] as? [String: Any],
+          let urlString = entry["url"] as? String,
+          let url = URL(string: urlString),
+          url.scheme == "https",
+          ["updates.cdn-apple.com", "adcdownload.apple.com", "download.developer.apple.com"].contains(url.host ?? ""),
+          kernelIndexEntryFingerprint(entry) != nil else { return nil }
+    return index
+}
+
+func loadCachedServerKernelIndex(bundled: [String: Any]) -> [String: Any]? {
+    guard let data = try? Data(contentsOf: URL(fileURLWithPath: serverKernelIndexCachePath)) else { return nil }
+    guard let index = validatedServerKernelIndex(data, bundled: bundled) else {
+        try? fileManager.removeItem(atPath: serverKernelIndexCachePath)
+        return nil
+    }
+    return index
+}
+
+// 本地最优索引（不联网）：沙盒里上次校验通过的服务器索引优先，否则包内。
+func bestLocalKernelIndex() -> (index: [String: Any], source: String)? {
+    guard let bundled = loadBundledKernelIndex() else { return nil }
+    if let cached = loadCachedServerKernelIndex(bundled: bundled) {
+        return (cached, "服务器缓存索引")
+    }
+    return (bundled, "包内索引")
+}
+
+func currentKernelIndexEntry() -> [String: Any]? {
+    guard let best = bestLocalKernelIndex(),
+          let entries = best.index["entries"] as? [String: Any] else { return nil }
+    let identity = currentKernelIdentity()
+    return entries["\(identity.model)|\(identity.build)"] as? [String: Any]
+}
+
+// 短超时拉服务器索引并缓存。15 秒内不重复拉，避免重试循环反复等 4 秒。
+@discardableResult
+func fetchServerKernelIndex() -> Bool {
+    serverKernelIndexFetchLock.lock()
+    if let last = lastServerKernelIndexFetchAttempt, Date().timeIntervalSince(last) < 15 {
+        serverKernelIndexFetchLock.unlock()
+        return false
+    }
+    lastServerKernelIndexFetchAttempt = Date()
+    serverKernelIndexFetchLock.unlock()
+    guard let bundled = loadBundledKernelIndex(),
+          let url = URL(string: serverKernelIndexURLString) else { return false }
+    var request = URLRequest(url: url)
+    request.timeoutInterval = 4
+    request.cachePolicy = .reloadIgnoringLocalCacheData
+    request.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 16_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.6 Mobile/15E148 Safari/604.1", forHTTPHeaderField: "User-Agent")
+    let config = URLSessionConfiguration.ephemeral
+    config.timeoutIntervalForRequest = 4
+    config.timeoutIntervalForResource = 4
+    let session = URLSession(configuration: config)
+    let semaphore = DispatchSemaphore(value: 0)
+    var resultData: Data?
+    var statusCode = 0
+    let task = session.dataTask(with: request) { data, response, _ in
+        resultData = data
+        statusCode = (response as? HTTPURLResponse)?.statusCode ?? 0
+        semaphore.signal()
+    }
+    task.resume()
+    if semaphore.wait(timeout: .now() + 5) == .timedOut {
+        task.cancel()
+        session.invalidateAndCancel()
+        NSLog("[KernelIndex] 服务器索引拉取超时，用本地索引")
+        return false
+    }
+    session.finishTasksAndInvalidate()
+    guard statusCode == 200, let data = resultData,
+          let index = validatedServerKernelIndex(data, bundled: bundled),
+          let entries = index["entries"] as? [String: Any] else {
+        NSLog("[KernelIndex] 服务器索引不可用 HTTP %d，用本地索引", statusCode)
+        return false
+    }
+    try? data.write(to: URL(fileURLWithPath: serverKernelIndexCachePath), options: .atomic)
+    NSLog("[KernelIndex] 服务器索引校验通过，%d 条", entries.count)
+    return true
+}
+
+func kernelCacheCRC32(_ data: Data) -> UInt32 {
+    var table = [UInt32](repeating: 0, count: 256)
+    for i in 0..<256 {
+        var c = UInt32(i)
+        for _ in 0..<8 { c = (c & 1) != 0 ? (0xEDB88320 ^ (c >> 1)) : (c >> 1) }
+        table[i] = c
+    }
+    var crc: UInt32 = 0xFFFFFFFF
+    for byte in data {
+        crc = table[Int((crc ^ UInt32(byte)) & 0xFF)] ^ (crc >> 8)
+    }
+    return crc ^ 0xFFFFFFFF
+}
+
 /// 下载成功后写 sidecar 元数据（机型/build/大小），复用前核对。
 /// 客户 OTA 升级系统或换机恢复数据后，旧版本 kernelcache 大小再合理
 /// 也不能复用，拿错内核初始化漏洞必然失败且难排查。
-func writeKernelCacheMeta(for path: String) {
+func writeKernelCacheMeta(for path: String, fingerprint: String? = nil) {
     let identity = currentKernelIdentity()
     let size = (try? fileManager.attributesOfItem(atPath: path))?[.size] as? UInt64 ?? 0
-    let meta: [String: Any] = ["model": identity.model, "build": identity.build, "size": NSNumber(value: size), "indexVersion": NSNumber(value: 2)]
+    var meta: [String: Any] = ["model": identity.model, "build": identity.build, "size": NSNumber(value: size), "indexVersion": NSNumber(value: 2)]
+    if let fingerprint = fingerprint {
+        meta["entryFingerprint"] = fingerprint
+    } else if let oldData = try? Data(contentsOf: URL(fileURLWithPath: path + ".meta")),
+              let oldMeta = (try? PropertyListSerialization.propertyList(from: oldData, options: [], format: nil)) as? [String: Any],
+              (oldMeta["size"] as? NSNumber)?.uint64Value == size,
+              let oldFingerprint = oldMeta["entryFingerprint"] as? String {
+        // 正式下载成功后补写 meta 时保留索引指纹，别把刚写的指纹抹掉。
+        meta["entryFingerprint"] = oldFingerprint
+    }
     if let data = try? PropertyListSerialization.data(fromPropertyList: meta, format: .binary, options: 0) {
         try? data.write(to: URL(fileURLWithPath: path + ".meta"), options: .atomic)
     }
@@ -58,7 +220,23 @@ func kernelCacheIsUsable(_ path: String) -> Bool {
     // be re-downloaded even when model/build/size match.
     guard (meta["indexVersion"] as? NSNumber)?.intValue == 2 else { return false }
     let identity = currentKernelIdentity()
-    return metaModel == identity.model && metaBuild == identity.build && metaSize == size
+    guard metaModel == identity.model && metaBuild == identity.build && metaSize == size else { return false }
+    // 条目指纹：服务器索引修了本机条目后，旧缓存指纹对不上就重新下载，
+    // 不用等发新包。无指纹的旧缓存拿当前条目 CRC 实测，测不过重下；
+    // 索引里没有本机条目时（官方回退/MDC 来源）维持原复用规则。
+    guard let entry = currentKernelIndexEntry(),
+          let currentFingerprint = kernelIndexEntryFingerprint(entry) else { return true }
+    if let metaFingerprint = meta["entryFingerprint"] as? String {
+        return metaFingerprint == currentFingerprint
+    }
+    guard let expectedCRC = (entry["crc32"] as? NSNumber)?.uint32Value,
+          let uncompressedSize = (entry["uncompressedSize"] as? NSNumber)?.uint64Value,
+          size == uncompressedSize,
+          let data = try? Data(contentsOf: URL(fileURLWithPath: path)) else { return false }
+    guard kernelCacheCRC32(data) == expectedCRC else { return false }
+    // 旧缓存实测通过后补上指纹，下次直接比指纹，不再全文件 CRC。
+    writeKernelCacheMeta(for: path, fingerprint: currentFingerprint)
+    return true
 }
 
 
@@ -145,13 +323,15 @@ final class KernelChunkDelegate: NSObject, URLSessionDataDelegate {
 }
 
 func tryKernelIndexDownload(_ outPath: String, isPreload: Bool = false) -> Bool {
-    guard let indexURL = Bundle.main.url(forResource: "KernelIndex", withExtension: "plist"),
-          let indexData = try? Data(contentsOf: indexURL),
-          let index = (try? PropertyListSerialization.propertyList(from: indexData, options: [], format: nil)) as? [String: Any],
-          let entries = index["entries"] as? [String: Any] else {
-        NSLog("[KernelIndex] 包内无索引，跳过直连")
+    // 三级回退第一级：先短超时拉服务器索引（校验通过才缓存使用），
+    // 拉不到用沙盒缓存的服务器索引，再不行用包内索引。
+    fetchServerKernelIndex()
+    guard let best = bestLocalKernelIndex(),
+          let entries = best.index["entries"] as? [String: Any] else {
+        NSLog("[KernelIndex] 无可用索引，跳过直连")
         return false
     }
+    NSLog("[KernelIndex] 使用%@", best.source)
     var sysinfo = utsname()
     uname(&sysinfo)
     let model = String(bytes: Data(bytes: &sysinfo.machine, count: Int(_SYS_NAMELEN)), encoding: .ascii)?
@@ -364,7 +544,7 @@ func tryKernelIndexDownload(_ outPath: String, isPreload: Bool = false) -> Bool 
     }
     do {
         try kernel.write(to: URL(fileURLWithPath: outPath), options: .atomic)
-        writeKernelCacheMeta(for: outPath)
+        writeKernelCacheMeta(for: outPath, fingerprint: kernelIndexEntryFingerprint(entry))
         downloadSucceeded = true
         Logger.setKernelDownloadProgress(1)
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
@@ -618,6 +798,11 @@ func checkForMDCUnsandbox() -> Bool {
 }
 
 func getKernel(_ device: Device) -> Bool {
+    // 先刷新服务器索引再判缓存：服务器修了本机条目时，指纹对不上的
+    // 旧缓存会被判不可用并重新下载。MDC 本地内核与索引无关，不等网络。
+    if !checkForMDCUnsandbox() {
+        fetchServerKernelIndex()
+    }
     // 最优先：本地获取（MDC/Bundle），秒完成，不需要网络
     if kernelCacheIsUsable(kernelPath) {
         Logger.log("内核缓存已存在")
