@@ -14,6 +14,7 @@ import re
 import struct
 import sys
 import time
+import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
@@ -211,6 +212,106 @@ def device_targets(device):
     return out
 
 
+def appledb_supplement_rows(payload, build, version, devices, existing):
+    """Missing formal <device>|<build> -> IPSW URL from AppleDB payload.
+
+    ipsw.me omits some formal combinations (e.g. 15.7/15.7.1 for newer
+    iPhones) though a full IPSW with that device's BuildIdentity exists.
+    Beta/RC and version mismatches contribute nothing; kernel selection
+    still happens later by exact boardconfig, never first identity.
+    """
+    if not isinstance(payload, dict) or payload.get("beta") or payload.get("rc"):
+        return {}
+    if str(payload.get("version", "")) != version:
+        return {}
+    if str(payload.get("build") or payload.get("uniqueBuild") or build) != build:
+        return {}
+    rows = {}
+    for source in payload.get("sources", []):
+        if not isinstance(source, dict) or source.get("type") != "ipsw":
+            continue
+        links = [l for l in source.get("links") or []
+                 if isinstance(l, dict)
+                 and str(l.get("url", "")).startswith("https://")
+                 and l.get("active") is not False]
+        if not links:
+            continue
+        links.sort(key=lambda l: not l.get("preferred"))
+        url = str(links[0]["url"])
+        for device in source.get("deviceMap") or []:
+            key = f"{device}|{build}"
+            if device in devices and key not in existing and key not in rows:
+                rows[key] = url
+    return rows
+
+
+def appledb_build_payload(os_str, build):
+    url = f"https://api.appledb.dev/ios/{os_str};{build}.json"
+    last = None
+    for attempt in range(3):
+        try:
+            return get_json(url, timeout=25)
+        except urllib.error.HTTPError as exc:
+            if exc.code == 404:
+                return None
+            last = exc
+        except Exception as exc:
+            last = exc
+        time.sleep(1 + attempt)
+    log(f"AppleDB supplement {os_str};{build} unavailable "
+        f"({type(last).__name__}); continuing with ipsw.me targets")
+    return None
+
+
+def boards_for_device(device):
+    try:
+        j = get_json(DEVICE_API.format(device=device))
+    except Exception:
+        return ()
+    boards = [b.get("boardconfig") for b in j.get("boards", [])
+              if isinstance(b, dict)]
+    if j.get("boardconfig"):
+        boards.append(j["boardconfig"])
+    return tuple(sorted({b for b in boards if b}))
+
+
+def appledb_extra_targets(devices, targets):
+    """Formal pairs AppleDB registers but ipsw.me does not list."""
+    device_set = set(devices)
+    existing = {f"{d}|{b}" for d, b, _v, _u, _bd in targets}
+    boards_by_device = {}
+    for d, _b, _v, _u, bd in targets:
+        if bd:
+            boards_by_device.setdefault(d, bd)
+    builds = {}
+    for _d, build, version, _u, _bd in targets:
+        builds.setdefault(build, version)
+    jobs = [(os_str, build, version)
+            for build, version in sorted(builds.items())
+            for os_str in ("iOS", "iPadOS")]
+
+    def fetch(job):
+        os_str, build, version = job
+        payload = appledb_build_payload(os_str, build)
+        rows = (appledb_supplement_rows(payload, build, version,
+                                        device_set, existing)
+                if payload else {})
+        return build, version, rows
+
+    found = {}
+    with ThreadPoolExecutor(max_workers=16) as pool:
+        for build, version, rows in pool.map(fetch, jobs):
+            for key, url in rows.items():
+                found.setdefault(key, (build, version, url))
+    extra = []
+    for key in sorted(found):
+        device = key.split("|", 1)[0]
+        build, version, url = found[key]
+        boards = boards_by_device.get(device) or boards_for_device(device)
+        extra.append((device, build, version, url, boards))
+    return extra
+
+
 def main():
     out_path = sys.argv[1] if len(sys.argv) > 1 else "KernelIndex.plist"
     devices = sorted({d["identifier"] for d in get_json(DEVICES_API, 60)
@@ -221,6 +322,12 @@ def main():
     with ThreadPoolExecutor(max_workers=16) as pool:
         for rows in pool.map(device_targets, devices):
             targets.extend(rows)
+    ipsw_pairs = len(targets)
+    extra = appledb_extra_targets(devices, targets)
+    if extra:
+        targets.extend(extra)
+        log(f"AppleDB supplement: +{len(extra)} formal firmware pairs "
+            f"ipsw.me omits (total {len(targets)})")
     log(f"supported firmware pairs: {len(targets)}")
     if not targets:
         log("ERROR: no firmware pairs; ipsw.me unreachable?")
@@ -268,8 +375,10 @@ def main():
     doc = {
         "schema": 2,
         "generatedAt": datetime.now(timezone.utc).isoformat(),
-        "source": "ipsw.me catalog + Apple CDN ZIP central directories",
+        "source": "ipsw.me catalog + AppleDB per-build supplement + Apple CDN ZIP central directories",
         "coverage": {"devices": len(devices), "pairs": len(targets),
+                     "ipswMePairs": ipsw_pairs,
+                     "appledbSupplement": len(extra),
                      "entries": len(entries), "skipped": len(skipped)},
         "entries": entries,
     }
